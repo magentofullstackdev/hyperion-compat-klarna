@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<!--
+    The checkout lists the payment methods through the web API, and Klarna's
+    extension creates its payment session while it answers: the same plugin as
+    in etc/frontend/di.xml, for that area.
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <type name="Klarna\Kp\Model\Initialization\Action">
+        <plugin name="hyperion_compat_klarna_session_without_callback"
+                type="Magentofullstackdev\HyperionCompatKlarna\Plugin\SessionWithoutCallback"/>
+    </type>
+</config>

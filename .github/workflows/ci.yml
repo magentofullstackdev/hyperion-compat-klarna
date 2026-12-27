@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  frontend:
+    name: Element tests${{ matrix.node != '22' && format(' (Node {0})', matrix.node) || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node != '22' && matrix.node || '' }}
+          node-version-file: ${{ matrix.node == '22' && 'frontend/.nvmrc' || '' }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the test dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Unit tests and the payment renderer contract suite
+        working-directory: frontend
+        run: npm test
+      - name: Each check of the public API gate fails on a planted violation
+        run: node --test scripts/check-public-api.test.mjs
+
+  php:
+    # Klarna's extension is distributed through the Adobe Commerce Marketplace, which
+    # needs access keys, so it is not installed here. The adapter's PHP names no Klarna
+    # class (its di.xml does): the code is analyzed and tested against Mage-OS and
+    # Hyperion alone, and the test that pins Klarna's interfaces is skipped.
+    name: ${{ matrix.label }} / Mage-OS ${{ matrix.line }} / PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: gate, line: '4', mageos: '4.2.*', php: '8.5' }
+          - { label: php-8.4, line: '4', mageos: '4.2.*', php: '8.4' }
+          - { label: php-8.3, line: '4', mageos: '4.2.*', php: '8.3' }
+          - { label: tier-2, line: '3.6', mageos: '3.6.*', php: '8.4', predis2: true }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: adapter
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: bcmath, gd, intl, mbstring, pdo_mysql, soap, sockets, sodium, xsl, zip
+          tools: composer:v2
+          coverage: none
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: adapter/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: adapter/frontend/package-lock.json
+      - name: composer validate
+        if: matrix.label == 'gate'
+        run: composer validate --strict --no-interaction adapter/composer.json
+      - name: The package archive carries the element and the pool entry, and no tooling
+        if: matrix.label == 'gate'
+        # The Composer package is the archive of the tag: an export-ignore pattern that
+        # matches too much would publish a module without its renderer.
+        run: |
+          set -euo pipefail
+          files="$(git -C adapter archive --format=tar HEAD | tar -t)"
+          for needed in registration.php composer.json etc/module.xml etc/di.xml etc/events.xml etc/frontend/di.xml etc/frontend/routes.xml etc/webapi_rest/di.xml Controller/Session/Index.php Plugin/SessionWithoutCallback.php Model/SessionState.php Model/Hyperion/PaymentsOptions.php Observer/AssignAuthorizationToken.php view/frontend/layout/hyperion_checkout_index.xml view/frontend/web/js/hyperion/payments.js i18n/en_US.csv i18n/it_IT.csv; do
+            grep -qxF "$needed" <<<"$files" || { echo "missing from the archive: $needed"; exit 1; }
+          done
+          if grep -E '^(frontend|e2e|scripts|Test|\.github)/' <<<"$files"; then echo "tooling in the archive"; exit 1; fi
+      - name: Locate the Composer cache
+        id: composer-cache
+        run: echo "dir=$(composer config --global cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-${{ matrix.label }}-php${{ matrix.php }}-mageos${{ matrix.mageos }}
+          restore-keys: |
+            composer-${{ matrix.label }}-php${{ matrix.php }}-
+      - name: Create a Mage-OS project (no authentication keys needed)
+        env:
+          PREDIS2: ${{ matrix.predis2 == true }}
+        run: |
+          composer create-project --no-install --repository-url=https://repo.mage-os.org/ "mage-os/project-community-edition:${{ matrix.mageos }}" magento --no-interaction --no-progress
+          if [ "$PREDIS2" = "true" ]; then
+            composer --working-dir=magento config policy.advisories.ignore-id --json '{"PKSA-f9j7-4qg7-xnh7":"Mage-OS 3.6 requires predis/predis ^2.0 and no 2.x release is free of this advisory","PKSA-b567-hr8h-6y87":"Mage-OS 3.6 requires predis/predis ^2.0 and no 2.x release is free of this advisory","PKSA-hqv4-17sz-1xjt":"Mage-OS 3.6 requires predis/predis ^2.0 and no 2.x release is free of this advisory","PKSA-9dc3-9gw5-3ypy":"Mage-OS 3.6 requires predis/predis ^2.0 and no 2.x release is free of this advisory"}'
+          fi
+          composer --working-dir=magento install --no-interaction --no-progress
+      - name: Install the Hyperion checkout from its Composer repository
+        working-directory: magento
+        run: |
+          composer config repositories.hyperion composer https://repo.hyperionfront.dev
+          composer config minimum-stability beta
+          composer config prefer-stable true
+          composer require "magentofullstackdev/module-hyperion-checkout:^0.9.0-beta.10 || ^1.0" --no-interaction --no-progress
+      - name: Copy the adapter into app/code
+        # The project autoloads app/code, so the classes resolve without the Composer
+        # package, whose requirement on Klarna's extension cannot be met here.
+        run: |
+          set -euo pipefail
+          target=magento/app/code/Magentofullstackdev/HyperionCompatKlarna
+          mkdir -p "$target"
+          cp -r adapter/registration.php adapter/composer.json adapter/etc adapter/Controller adapter/Model adapter/Observer adapter/Plugin adapter/Test adapter/i18n adapter/view "$target/"
+      - name: phpcs (Magento2 standard, errors only)
+        working-directory: magento
+        # Deprecation notices raised inside legacy sniffs on new PHP versions must not fail the gate.
+        run: php -d error_reporting="E_ALL&~E_DEPRECATED" vendor/bin/phpcs --standard=Magento2 --extensions=php,phtml -n --report=summary app/code/Magentofullstackdev/HyperionCompatKlarna
+      - name: phpstan level 5
+        working-directory: magento
+        run: vendor/bin/phpstan analyse --level=5 --no-progress --memory-limit=2G --error-format=github app/code/Magentofullstackdev/HyperionCompatKlarna
+      - name: phpunit
+        working-directory: magento
+        # --no-extensions: the project's phpunit.xml.dist bootstraps an extension with a
+        # configuration path relative to the working directory.
+        run: vendor/bin/phpunit --no-extensions --do-not-cache-result -c dev/tests/unit/phpunit.xml.dist app/code/Magentofullstackdev/HyperionCompatKlarna/Test
+      - name: Public API gate (imports, plugins and preferences, @api, contract suite)
+        if: matrix.label == 'gate'
+        run: |
+          set -euo pipefail
+          npm ci --prefix adapter/frontend
+          node adapter/scripts/check-public-api.mjs --hyperion magento/vendor/magentofullstackdev

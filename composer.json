@@ -1,0 +1,37 @@
+{
+    "name": "magentofullstackdev/module-hyperion-compat-klarna",
+    "description": "Makes Klarna's official Magento extension (klarna/m2-klarna) work in the Hyperion checkout: Klarna Payments for guests and customers, through the public extension API.",
+    "type": "magento2-module",
+    "license": "MIT",
+    "homepage": "https://hyperionfront.dev",
+    "authors": [
+        {
+            "name": "Sergiu Ro",
+            "email": "sergiu@ropot.dev",
+            "homepage": "https://ropot.dev",
+            "role": "Lead Developer"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/magentofullstackdev/hyperion-compat-klarna/issues",
+        "source": "https://github.com/magentofullstackdev/hyperion-compat-klarna"
+    },
+    "require": {
+        "php": "~8.3.0 || ~8.4.0 || ~8.5.0",
+        "klarna/module-payments": "~11.12.8",
+        "magento/framework": "^103.0.8",
+        "magento/module-checkout": "^100.4",
+        "magento/module-payment": "^100.4",
+        "magento/module-quote": "^101.2",
+        "magento/module-store": "^101.1",
+        "magentofullstackdev/module-hyperion-checkout": "^0.9.0-beta.10 || ^1.0"
+    },
+    "autoload": {
+        "files": [
+            "registration.php"
+        ],
+        "psr-4": {
+            "Magentofullstackdev\\HyperionCompatKlarna\\": ""
+        }
+    }
+}

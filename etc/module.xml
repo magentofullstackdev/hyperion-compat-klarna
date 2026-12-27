@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<!--
+    Klarna Payments in the Hyperion checkout. The module adds one payment
+    renderer, one storefront controller for the client token, one plugin on
+    the class of Klarna's extension that creates its payment sessions, one
+    observer that copies the authorization token of the order request to the
+    payment, and one layout file that keeps Klarna's web SDK off the Hyperion
+    checkout page; it has no preference and no plugin on a class of Hyperion.
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:Module/etc/module.xsd">
+    <module name="Magentofullstackdev_HyperionCompatKlarna">
+        <sequence>
+            <module name="Magentofullstackdev_HyperionCheckout"/>
+            <module name="Klarna_Kp"/>
+        </sequence>
+    </module>
+</config>

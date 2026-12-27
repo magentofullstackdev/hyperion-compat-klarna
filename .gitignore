@@ -1,0 +1,7 @@
+node_modules/
+/frontend/coverage/
+/frontend/.planted/
+/e2e/shots/
+.idea/
+.vscode/
+*.log

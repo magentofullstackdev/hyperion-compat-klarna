@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<!--
+    The renderer pool of the Hyperion checkout is filled in the frontend area
+    only: an item of the global etc/di.xml would be dropped on the storefront.
+    The phrases are English sources, translated by i18n/*.csv when the pool
+    emits them.
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
+    <type name="Magentofullstackdev\HyperionCheckout\Model\Payment\RendererPool">
+        <arguments>
+            <argument name="renderers" xsi:type="array">
+                <item name="klarna_payments" xsi:type="array">
+                    <!-- One method code per payment category of the Klarna session (klarna_pay_later, klarna_klarna, ...).
+                         klarna_kp, the configuration entry, has to match as well: it is the only Klarna code active on
+                         the store view when the page is built, and an entry that serves no active method is not sent
+                         to the browser. It never comes back as a row. klarna_kco belongs to another product. -->
+                    <item name="pattern" xsi:type="string">klarna_(?!kco)[a-z0-9_]+</item>
+                    <item name="type" xsi:type="string">element</item>
+                    <item name="tag" xsi:type="string">compat-klarna-payments</item>
+                    <item name="module" xsi:type="string">Magentofullstackdev_HyperionCompatKlarna::js/hyperion/payments.js</item>
+                    <item name="api_version" xsi:type="string">1</item>
+                    <item name="awaits_ready" xsi:type="boolean">true</item>
+                    <!-- Core accepts a Klarna method only for a cart whose Klarna session lists its category. -->
+                    <item name="saves_on_selection" xsi:type="boolean">false</item>
+                    <item name="sort_order" xsi:type="number">100</item>
+                    <item name="options_provider" xsi:type="string">Magentofullstackdev\HyperionCompatKlarna\Model\Hyperion\PaymentsOptions</item>
+                    <item name="phrases" xsi:type="array">
+                        <item name="group_name" xsi:type="string" translate="true">Klarna payment details</item>
+                        <item name="load_failed" xsi:type="string" translate="true">Klarna could not be loaded. Please try again or choose another payment method.</item>
+                        <item name="not_available" xsi:type="string" translate="true">Klarna is not available for this order. Please choose another payment method.</item>
+                        <item name="not_ready" xsi:type="string" translate="true">Klarna is still loading. Please try again in a moment.</item>
+                        <item name="not_approved" xsi:type="string" translate="true">Klarna did not approve this purchase. Please choose another payment method.</item>
+                        <item name="not_completed" xsi:type="string" translate="true">The Klarna purchase was not completed. Please try again.</item>
+                        <item name="details_rejected" xsi:type="string" translate="true">Klarna could not use the address or contact details of this order. Please check them and try again.</item>
+                        <item name="authorizing" xsi:type="string" translate="true">Waiting for Klarna</item>
+                    </item>
+                </item>
+            </argument>
+        </arguments>
+    </type>
+    <type name="Klarna\Kp\Model\Initialization\Action">
+        <plugin name="hyperion_compat_klarna_session_without_callback"
+                type="Magentofullstackdev\HyperionCompatKlarna\Plugin\SessionWithoutCallback"/>
+    </type>
+    <type name="Magentofullstackdev\HyperionCompatKlarna\Controller\Session\Index">
+        <arguments>
+            <!-- The provider Klarna's extension adds to the checkout configuration: asking it refreshes the
+                 Klarna session of the session cart and returns the client token with the categories. -->
+            <argument name="klarnaConfig" xsi:type="object">Klarna\Kp\Model\ConfigProvider\KpConfigProvider</argument>
+        </arguments>
+    </type>
+</config>

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<!--
+    Global: the order request of the checkout runs in the web API area.
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:Event/etc/events.xsd">
+    <event name="payment_method_assign_data">
+        <observer name="hyperion_compat_klarna_authorization_token"
+                  instance="Magentofullstackdev\HyperionCompatKlarna\Observer\AssignAuthorizationToken"/>
+    </event>
+</config>

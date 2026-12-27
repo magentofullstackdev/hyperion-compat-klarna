@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<!--
+    The Hyperion checkout page only. Klarna's extension prints a script into
+    the head of every storefront page that loads Klarna's web SDK as soon as
+    the page opens (for on-site messaging, express checkout and sign in). On
+    the checkout the Klarna Payments element loads what it needs itself, and
+    only once the shopper selects a Klarna method, so the block is left out
+    here. Every other page keeps it.
+-->
+<page xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="urn:magento:framework:View/Layout/etc/page_configuration.xsd">
+    <body>
+        <referenceBlock name="klarna.interoperability.header" remove="true"/>
+    </body>
+</page>
