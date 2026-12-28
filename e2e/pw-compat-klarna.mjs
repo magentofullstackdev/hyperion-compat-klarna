@@ -9,11 +9,15 @@
 //               before a Klarna method is selected, the form in the row, Klarna's purchase flow, the success page
 //               through the extension's own route, one order, the amount and currency Klarna authorized
 //   customer    the same as a signed-in customer
+//   titles      the rows read Klarna's own names of the options, and follow the country in one page view
 //   denied      Klarna's sample customer who is refused (Klarna says so in its own flow): back on the checkout with
 //               a message, announced once, no order, the cart intact, then another method pays in the same checkout
-//   network     Klarna approves and the order request fails on its way: a message, no order, the next attempt pays
+//   network     Klarna approves and the order request fails on its way: a message, no order, the next attempt pays;
+//               the order is placed and its answer never arrives: the success page all the same, one order
 //   withdrawn   the store answers that Klarna Payments cannot be offered for the cart: the shopper reads why, once,
-//               and pays with another method
+//               in the payment section, and pays with another method; as a guest and as a signed-in customer
+//   limit       the session controller above its budget of requests: HTTP 429, a message in place of the form, and the
+//               purchase works once the window is over
 //   closed      the shopper closes Klarna's purchase flow: no order, the cart intact, then the same form pays
 //   changes     a coupon and another address after the method was selected: Klarna is asked for the new total
 //   virtual     a cart without shipping
@@ -46,7 +50,7 @@ if (!existsSync(path.join(HYPERION_E2E, 'lib', 'harness.mjs'))) {
 const { createHarness, sleep } = await import(path.join(HYPERION_E2E, 'lib', 'harness.mjs'));
 const { createCheckoutJourney } = await import(path.join(HYPERION_E2E, 'lib', 'checkout-journey.mjs'));
 
-const PARTS = ['guest', 'customer', 'denied', 'closed', 'withdrawn', 'network', 'changes', 'virtual', 'reload', 'agreements', 'currency', 'callback', 'a11y'];
+const PARTS = ['guest', 'customer', 'titles', 'denied', 'closed', 'withdrawn', 'limit', 'network', 'changes', 'virtual', 'reload', 'agreements', 'currency', 'callback', 'a11y'];
 const h = await createHarness({ usage: `<baseUrl> <installDir> [--only ${PARTS.join(',')}] [--shots dir] [--trace]`, parts: PARTS });
 const { base, check, skip, compose, sql, quote, copyToPhp, onCleanup, withConfig, newJourney, shot, runScenarios } = h;
 const c = createCheckoutJourney(h);
@@ -69,6 +73,9 @@ const FAMILY = (() => {
 })();
 const TAG = 'compat-klarna-payments';
 const SESSION_ROUTE = '/hyperioncompatklarna/session/index';
+const SESSION_LIMIT = 'hyperion_compat_klarna/security/session_limit';
+/** The requests to the session controller a client has per 10 seconds, as the module ships the limit. */
+const SESSION_BUDGET = Number(readFileSync(path.join(HERE, '..', 'etc', 'config.xml'), 'utf8').match(/<session_limit>(\d+)<\/session_limit>/)?.[1] ?? 0);
 const PRODUCT = '/fusion-backpack.html';
 // Klarna's sample customers and one-time code for the playground:
 // https://docs.klarna.com/resources/test-environment/sample-customer-data/
@@ -143,6 +150,14 @@ const klarnaSession = (quoteId) => {
     const [active, methods, callback] = row.split('|');
     return { active: active === '1', methods, callback: callback === '1' };
 };
+/** Klarna's own names of the options of a cart, from the session record of the extension: method code => name. */
+const optionNames = (quoteId) => {
+    // As hexadecimal digits: the database client escapes what a JSON text is full of.
+    const stored = sql(`select hex(ifnull(payment_method_info, '')) from klarna_payments_quote where quote_id = ${Number(quoteId)} order by payments_quote_id desc limit 1`);
+    const options = JSON.parse(Buffer.from(stored, 'hex').toString('utf8') || '[]');
+    return Object.fromEntries((options ?? []).map((option) => [`${PREFIX}${option.identifier}`, String(option.name).trim()]));
+};
+const storedTitle = (orderId) => sql(`select ifnull(json_unquote(json_extract(additional_information, '$.method_title')), '') from sales_order_payment where parent_id = ${Number(orderId)}`);
 
 // ------------------------------------------------------------ the page
 const KLARNA_HOST = /(^|\.)(klarna\.com|klarnacdn\.net|klarnaevt\.com|klarnaservices\.com)$/;
@@ -231,6 +246,28 @@ const waitForRows = async (page, timeout = 15000) => {
     do { rows = await klarnaRows(page); if (rows.length) return rows; await sleep(500); } while (Date.now() < deadline);
     return rows;
 };
+/**
+ * What the Klarna rows read, checked against Klarna's names of the options. The list may still be on its way after
+ * a change of the address, so the two are read until they agree.
+ */
+async function rowTitles(j, label) {
+    const cart = await cartOf(j);
+    const text = (titles) => Object.entries(titles).sort(([a], [b]) => a.localeCompare(b)).map(([code, title]) => `${code.replace(PREFIX, '')} "${title}"`).join(', ');
+    const deadline = Date.now() + 20000;
+    let named = {};
+    let read = {};
+    do {
+        named = cart === null ? {} : Object.fromEntries(Object.entries(optionNames(cart)).map(([code, name]) => [code, /klarna/i.test(name) ? name : `Klarna: ${name}`]));
+        read = await j.page.evaluate((prefix) => Object.fromEntries([...document.querySelectorAll(`input[id^="hc-pay-${prefix}"]`)]
+            .map((input) => [input.id.replace('hc-pay-', ''), (document.querySelector(`label[for="${input.id}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim()])), PREFIX);
+        if (text(read) !== '' && text(read) === text(named)) break;
+        await sleep(700);
+    } while (Date.now() < deadline);
+    check(`${label}: every row reads Klarna's own name of its option`, text(read) !== '' && text(read) === text(named), `the rows read ${text(read) || 'nothing'}; Klarna's names give ${text(named) || 'nothing'}`);
+    const titles = Object.values(read);
+    check(`${label}: no two rows read the same`, titles.length > 0 && new Set(titles).size === titles.length, text(read));
+    return read;
+}
 async function atPayment(person, { product = PRODUCT, journey = {}, currency = '', mode = 'shipping' } = {}) {
     const j = await journeyWithConsole(journey);
     if (currency !== '' && currency !== BASE_CURRENCY) await j.page.goto(`${base}/directory/currency/switch/?currency=${currency}`, { waitUntil: 'load' });
@@ -410,6 +447,9 @@ async function pay(j, label, { method, since = lastOrderId(), expectCoupon = nul
     check(`${label}: the order is in processing (or complete without shipping) with Klarna's order id as its transaction`,
         ['processing', 'complete'].includes(order.state) && /^[0-9a-f-]{36}$/.test(order.transaction) && order.method.startsWith(PREFIX), `state ${order.state}, method ${order.method}, transaction ${mask(order.transaction) || 'none'}`);
     if (cart !== null) check(`${label}: the order is the cart of the checkout`, order.quoteId === cart, `order quote ${order.quoteId}, cart ${cart}`);
+    // The extension prints "Klarna" before this title in the admin and in emails: the title of the row must not get there.
+    const name = optionNames(order.quoteId)[method] ?? '';
+    check(`${label}: the order keeps Klarna's plain name of the option as the title of its payment`, name !== '' && storedTitle(order.id) === name, `stored "${storedTitle(order.id)}", Klarna's name "${name}"`);
     if (/^[0-9a-f-]{36}$/.test(order.transaction)) {
         const held = klarnaOrder(order.transaction);
         check(`${label}: Klarna authorized the order's amount and currency, for this order`,
@@ -463,9 +503,8 @@ await runScenarios({
                 if (offered === null) {
                     offered = rows;
                     note(`guest, ${country}: Klarna offers ${rows.map((code) => code.replace(PREFIX, '')).join(', ') || 'nothing'}`);
-                    // The rows carry the title Magento's method list gives them; Klarna's form names the option.
-                    const titles = await j.page.evaluate((codes) => codes.map((code) => (document.querySelector(`label[for="hc-pay-${code}"]`)?.textContent ?? '').replace(/\s+/g, ' ').trim()), rows);
-                    note(`guest, ${country}: the rows read ${titles.map((title) => `"${title}"`).join(', ')}`);
+                    const titles = await rowTitles(j, `guest, ${country}`);
+                    note(`guest, ${country}: the rows read ${Object.values(titles).map((title) => `"${title}"`).join(', ')}`);
                 }
                 const label = `guest, ${country}, ${(offered[i] ?? 'no method').replace(PREFIX, '')}`;
                 const method = await choose(j, label, offered[i] ?? null);
@@ -490,11 +529,29 @@ await runScenarios({
         await c.addToCart(j, PRODUCT);
         j.checkoutMark = j.mark();
         await c.openCheckout(j);
+        await waitForRows(j.page);
+        await rowTitles(j, 'customer');
         const method = await choose(j, 'customer');
         if (method) {
             const order = await pay(j, 'customer', { method, since });
             if (order) check('customer: the order belongs to the customer', !order.guest && order.email === CUSTOMER.email, `${order.email} guest ${order.guest}`);
         }
+        await j.close();
+    },
+
+    titles: async () => {
+        // Klarna names its options per country: one page view, two countries.
+        const j = await atPayment(PEOPLE.DE);
+        await waitForRows(j.page);
+        const germany = await rowTitles(j, 'titles, Germany');
+        await shot(j.page, 'titles-germany');
+        await c.fillAddress(j, PEOPLE.IT.address);
+        const italy = await rowTitles(j, 'titles, then Italy');
+        await shot(j.page, 'titles-italy');
+        const shared = Object.keys(germany).filter((code) => code in italy);
+        if (shared.length === 0) skip('titles: a row that stays takes the name of the other country', 'the two countries share no option');
+        else check('titles: a row that stays takes the name of the other country', shared.some((code) => germany[code] !== italy[code]), shared.map((code) => `${code}: "${germany[code]}", then "${italy[code]}"`).join(' | '));
+        clean(j, 'titles');
         await j.close();
     },
 
@@ -531,34 +588,96 @@ await runScenarios({
     withdrawn: async () => {
         // The store's answer is replaced by the one it gives for a cart that carries an express checkout session:
         // Klarna Payments cannot be offered, and the element withdraws the row for this page view.
+        const withdraw = async (label, j, since) => {
+            await j.page.route(`**${SESSION_ROUTE}**`, (route) => route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                headers: { 'cache-control': 'no-store, private' },
+                body: JSON.stringify({ client_token: null, categories: [], business: false, callback_enabled: null, reason: 'express_session' }),
+            }));
+            const rows = await waitForRows(j.page);
+            if (!check(`${label}: a Klarna method is offered`, rows.length > 0, (await c.offeredRows(j.page)).join(', '))) return j.close();
+            const cart = await cartOf(j);
+            await c.selectPayment(j, rows[0]);
+            const text = 'Klarna is not available for this order';
+            await j.page.waitForFunction((wanted) => document.body.textContent.includes(wanted), text, { timeout: 15000 }).catch(() => {});
+            const message = await checkoutMessage(j.page);
+            check(`${label}: the shopper reads that Klarna is not available`, message.includes(text), `"${message.slice(0, 160)}"`);
+            const places = await j.page.evaluate((wanted) => [...document.querySelectorAll('[data-section-status], [data-error-banner]')]
+                .filter((e) => e.textContent.includes(wanted)).map((e) => (e.matches('[data-error-banner]') ? 'banner' : 'payment section')), text);
+            check(`${label}: the message stands once, in the payment section`, places.join(', ') === 'payment section', places.join(', ') || 'nowhere');
+            const regions = await announcedIn(j.page, text);
+            check(`${label}: the message is announced once`, regions.length === 1, regions.join(', ') || 'no live region carries it');
+            check(`${label}: the Klarna method is no longer selected`, !await j.page.locator(`#hc-pay-${rows[0]}`).isChecked().catch(() => false));
+            note(`${label}: focus after the row is withdrawn is on ${await focusOf(j.page)}`);
+            nothingOrdered(label, since, cart);
+            await c.selectPayment(j, 'checkmo');
+            if (check(`${label}: another method is usable in the same checkout`, await c.gateOpens(j.page), await c.visibleErrors(j.page))) {
+                await placeOrder(j.page);
+                check(`${label}: the other method places the order`, await c.onSuccessPage(j.page), j.page.url().replace(base, ''));
+            }
+            // The checkout logs a payment element that gives up; that is what this part provokes.
+            clean(j, label, [/the payment element of "klarna_payments" (gave up|did not report ready in time)/]);
+            await j.close();
+        };
+        await withdraw('withdrawn, guest', await atPayment(PEOPLE.IT), lastOrderId());
+        withCustomer(PEOPLE.IT);
+        const j = await journeyWithConsole();
+        await c.signIn(j, CUSTOMER);
+        await c.addToCart(j, PRODUCT);
+        await c.openCheckout(j);
+        await withdraw('withdrawn, customer', j, lastOrderId());
+    },
+
+    limit: async () => {
+        const restore = withConfig('one session request per window', { [SESSION_LIMIT]: '1', 'hyperion/security/rate_limit_enabled': '1' });
         const since = lastOrderId();
         const j = await atPayment(PEOPLE.IT);
-        await j.page.route('**/hyperioncompatklarna/session/index**', (route) => route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            headers: { 'cache-control': 'no-store, private' },
-            body: JSON.stringify({ client_token: null, categories: [], business: false, callback_enabled: null, reason: 'express_session' }),
-        }));
         const rows = await waitForRows(j.page);
-        if (!check('withdrawn: a Klarna method is offered', rows.length > 0, (await c.offeredRows(j.page)).join(', '))) return j.close();
+        if (!check('limit: a Klarna method is offered', rows.length > 0, (await c.offeredRows(j.page)).join(', '))) return j.close();
         const cart = await cartOf(j);
-        await c.selectPayment(j, rows[0]);
-        const text = 'Klarna is not available for this order';
-        await j.page.waitForFunction((wanted) => document.body.textContent.includes(wanted), text, { timeout: 15000 }).catch(() => {});
-        const message = await checkoutMessage(j.page);
-        check('withdrawn: the shopper reads that Klarna is not available', message.includes(text), `"${message.slice(0, 160)}"`);
-        const regions = await announcedIn(j.page, text);
-        check('withdrawn: the message is announced once', regions.length === 1, regions.join(', ') || 'no live region carries it');
-        check('withdrawn: the Klarna method is no longer selected', !await j.page.locator(`#hc-pay-${rows[0]}`).isChecked().catch(() => false));
-        note(`withdrawn: focus after the row is withdrawn is on ${await focusOf(j.page)}`);
-        nothingOrdered('withdrawn', since, cart);
-        await c.selectPayment(j, 'checkmo');
-        if (check('withdrawn: another method is usable in the same checkout', await c.gateOpens(j.page), await c.visibleErrors(j.page))) {
-            await placeOrder(j.page);
-            check('withdrawn: the other method places the order', await c.onSuccessPage(j.page), j.page.url().replace(base, ''));
+        const burst = () => j.page.evaluate(async ([url, count]) => {
+            const key = document.cookie.match(/(?:^|; )form_key=([^;]+)/)?.[1] ?? '';
+            const answers = [];
+            // One after the other: the limiter counts without a lock, so parallel requests could all be the first.
+            while (answers.length < count) {
+                const answer = await fetch(url, { method: 'POST', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: new URLSearchParams({ form_key: key }) });
+                answers.push({ status: answer.status, retryAfter: Number(answer.headers.get('retry-after') ?? 0) });
+            }
+            return answers;
+        }, [base + SESSION_ROUTE, 3]);
+        // The windows are fixed: the next request has to go out in the one that is used up, so not at its very end.
+        let answers = [];
+        let limited = [];
+        for (let round = 0; round < 5; round += 1) {
+            answers = await burst();
+            limited = answers.filter((answer) => answer.status === 429);
+            const left = Math.min(...limited.map((answer) => answer.retryAfter));
+            if (limited.length === 0 || left >= 5) break;
+            await sleep((left + 1) * 1000);
         }
-        // The checkout logs a payment element that gives up; that is what this part provokes.
-        clean(j, 'withdrawn', [/the payment element of "klarna_payments" (gave up|did not report ready in time)/]);
+        check('limit: the session controller answers HTTP 429 above its budget, with the seconds to wait, and serves the requests within it',
+            limited.length > 0 && limited.every((answer) => Number.isInteger(answer.retryAfter) && answer.retryAfter >= 1 && answer.retryAfter <= 10) && answers.every((answer) => [200, 429].includes(answer.status)),
+            answers.map((answer) => `HTTP ${answer.status}${answer.retryAfter ? ` retry after ${answer.retryAfter}` : ''}`).join(', '));
+        const before = j.sessions.length;
+        await c.selectPayment(j, rows[0]);
+        const text = 'Klarna could not be loaded';
+        await j.page.waitForFunction((wanted) => document.body.textContent.includes(wanted), text, { timeout: 15000 }).catch(() => {});
+        const asked = j.sessions.slice(before).map((session) => session.status);
+        check('limit: a shopper above the budget reads that Klarna could not be loaded, and keeps the row', asked[0] === 429 && (await checkoutMessage(j.page)).includes(text) && await j.page.locator(`#hc-pay-${rows[0]}`).isChecked(), `HTTP ${asked.join(', ')} "${(await checkoutMessage(j.page)).slice(0, 160)}"`);
+        await shot(j.page, 'limit');
+        nothingOrdered('limit', since, cart);
+        // The limit as the module ships it. "Try again" of the row starts it over with a new element.
+        restore();
+        await sleep(11000);
+        await j.page.locator('[data-payment-load-error] button').first().click({ timeout: 10000 }).catch(() => {});
+        const form = await formShown(j.page);
+        // Klarna's library draws the form before it answers, and the message goes with the answer.
+        const gone = await j.page.waitForFunction((wanted) => !(document.querySelector('[data-error-banner]')?.textContent ?? '').includes(wanted), text, { timeout: 15000 }).then(() => true, () => false);
+        check('limit: "Try again" of the row shows Klarna\'s form, and the message of the failure is gone', form && gone, `${form ? 'form shown' : 'no form'} "${(await checkoutMessage(j.page)).slice(0, 160)}"`);
+        if (check('limit: Place Order is usable for the next attempt', await c.gateOpens(j.page), await c.visibleErrors(j.page))) {
+            await pay(j, 'limit, next attempt', { method: rows[0], since, expected: [/status of 429/, /compat-klarna-payments: /] });
+        }
         await j.close();
     },
 
@@ -586,6 +705,21 @@ await runScenarios({
         await pay(j, 'network, again', { method, since, again: true, expected: [/Failed to load resource|ERR_CONNECTION_RESET|payment-information/] });
         note(`network: the Klarna session was asked for ${j.sessions.length - asked} more time(s) for the second attempt`);
         await j.close();
+
+        // The store places the order, which Klarna has authorized by then, and the answer is lost on its way back.
+        const before = lastOrderId();
+        const k = await atPayment(PEOPLE.IT);
+        const second = await choose(k, 'lost answer');
+        if (!second) return k.close();
+        let sent = 0;
+        await k.page.route(matcher, async (route) => {
+            if (route.request().method() !== 'POST' || sent++ > 0) return route.fallback();
+            await route.fetch({ timeout: 120000 });
+            return route.abort('connectionreset');
+        });
+        await pay(k, 'lost answer', { method: second, since: before, expected: [/Failed to load resource|ERR_CONNECTION_RESET|payment-information/] });
+        check('lost answer: the order request is not sent again', sent === 1, `${sent} order requests`);
+        await k.close();
     },
 
     closed: async () => {
@@ -639,6 +773,8 @@ await runScenarios({
         if (check('changes: the method is still selected and Place Order usable', still && await c.gateOpens(j.page), `${still ? 'selected' : 'not selected'} ${await c.visibleErrors(j.page)}`)) {
             const order = await pay(j, 'changes', { method, since, expectCoupon: 'HYPFLOW60' });
             if (order) note(`changes: paid ${order.total} ${order.currency} after "${first}"`);
+            const busiest = Math.max(...j.sessions.map((session) => j.sessions.filter((other) => other.at >= session.at && other.at < session.at + 10000).length));
+            check('changes: a shopper who changes the cart and the address stays far below the budget of session requests', busiest * 3 <= SESSION_BUDGET, `${busiest} requests in the busiest 10 seconds, ${SESSION_BUDGET} allowed`);
         }
         await j.close();
     },

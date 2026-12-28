@@ -11,4 +11,8 @@
         <observer name="hyperion_compat_klarna_authorization_token"
                   instance="Magentofullstackdev\HyperionCompatKlarna\Observer\AssignAuthorizationToken"/>
     </event>
+    <event name="checkout_submit_before">
+        <observer name="hyperion_compat_klarna_forget_option_titles"
+                  instance="Magentofullstackdev\HyperionCompatKlarna\Observer\ForgetOptionTitles"/>
+    </event>
 </config>

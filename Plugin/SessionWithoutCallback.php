@@ -9,6 +9,7 @@ use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Quote\Api\Data\CartInterface;
 use Magento\Store\Model\ScopeInterface;
+use Magentofullstackdev\HyperionCompatKlarna\Model\OptionTitles;
 use Magentofullstackdev\HyperionCompatKlarna\Model\SessionState;
 use Psr\Log\LoggerInterface;
 
@@ -35,8 +36,10 @@ use Psr\Log\LoggerInterface;
  * option itself gets exactly what it asked for, and an express checkout
  * session is left alone.
  *
- * The plugin also notes whether the session it hands back carries a callback,
- * for the controller that serves the client token.
+ * The plugin also notes what the session it hands back says: whether it carries
+ * a callback, for the controller that serves the client token, and in a store
+ * view whose checkout is Hyperion's the names of its payment options, for the
+ * titles of their rows.
  */
 class SessionWithoutCallback
 {
@@ -52,12 +55,14 @@ class SessionWithoutCallback
     /**
      * @param ScopeConfigInterface $scopeConfig
      * @param SessionState $sessionState
+     * @param OptionTitles $optionTitles
      * @param LoggerInterface $logger
      * @param array<string,object> $klarnaServices services of Klarna's extension, see etc/di.xml
      */
     public function __construct(
         private readonly ScopeConfigInterface $scopeConfig,
         private readonly SessionState $sessionState,
+        private readonly OptionTitles $optionTitles,
         private readonly LoggerInterface $logger,
         private readonly array $klarnaServices
     ) {
@@ -90,9 +95,13 @@ class SessionWithoutCallback
         }
 
         $result = $proceed($magentoQuote, $options);
+        $cartId = (int) $magentoQuote->getId();
         $hasCallback = $this->hasCallback($result);
         if ($hasCallback !== null) {
-            $this->sessionState->record((int) $magentoQuote->getId(), $hasCallback);
+            $this->sessionState->record($cartId, $hasCallback);
+        }
+        if ($withoutCallback) {
+            $this->optionTitles->readSession($cartId, $result);
         }
 
         return $result;

@@ -17,9 +17,8 @@
 // - After the order, afterPlaceOrder() sends the shopper to the route of
 //   Klarna's extension that passes through Klarna and ends on the success page.
 // - The element has no message line of its own. The checkout shows and announces
-//   the message of a rejection, of an `invalid` event and of an `error` event,
-//   except when that error is fatal: the row goes without a word, so the element
-//   hands the sentence to the checkout itself (context.setError()).
+//   the message of a rejection, of an `invalid` event and of an `error` event, a
+//   fatal one that withdraws the row included.
 
 const METHOD_PREFIX = 'klarna_';
 const DEFAULT_SDK_URL = 'https://x.klarnacdn.net/kp/lib/v1/api.js';
@@ -51,8 +50,13 @@ const PHRASE = Object.freeze({
     authorizing: 'Waiting for Klarna',
 });
 
-/** One library and one initialized client token for the page, shared by every Klarna row. */
-const shared = { sdk: null, token: null };
+/**
+ * For the page, shared by every Klarna row: one library, one initialized client
+ * token, and whether the checkout shows a message of a row in its banner. The
+ * checkout starts a failed row over with a new element, and the shopper may
+ * choose the other row: whichever loads next takes that message away.
+ */
+const shared = { sdk: null, token: null, banner: false };
 let mounts = 0;
 
 function textOrNull(value) {
@@ -146,8 +150,6 @@ class CompatKlarnaPayments extends HTMLElement {
     #focusWatch = null;
     /** The method was given up: the checkout has its message. */
     #retired = false;
-    /** The checkout shows a message of this element in its banner. */
-    #banner = false;
 
     connectedCallback() {
         if (!this.#mount) {
@@ -194,7 +196,7 @@ class CompatKlarnaPayments extends HTMLElement {
             return await this.#purchase(signal);
         } catch (error) {
             // The checkout shows the message of a rejection in its banner; an aborted step gets a text of its own.
-            this.#banner = !signal?.aborted;
+            shared.banner = !signal?.aborted;
             throw error;
         }
     }
@@ -361,7 +363,7 @@ class CompatKlarnaPayments extends HTMLElement {
                 const reason = String(error?.message ?? '').replace(/[\w.~+/=-]{60,}/g, '...');
                 console.error(`compat-klarna-payments: ${error?.name ?? 'Error'}: ${reason}`);
                 if (forOrder) return;
-                this.#banner = true;
+                shared.banner = true;
                 this.#emit('hyperion-payment:error', { message: this.#t(PHRASE.loadFailed), fatal: false });
             })
             .finally(() => {
@@ -436,20 +438,19 @@ class CompatKlarnaPayments extends HTMLElement {
         return window.Klarna.Payments;
     }
 
-    /** Klarna has nothing to offer this cart with this method: the row goes, and the checkout only logs why. */
+    /** Klarna has nothing to offer this cart with this method: the row goes, and the checkout says why in its place. */
     #retire() {
-        const message = this.#t(PHRASE.notAvailable);
         this.#ready = false;
         this.#retired = true;
-        this.#banner = false;
-        this.context.setError?.(message);
-        this.#emit('hyperion-payment:error', { message, fatal: true });
+        // What an earlier failure said about this method would stand next to it.
+        this.#clearBanner();
+        this.#emit('hyperion-payment:error', { message: this.#t(PHRASE.notAvailable), fatal: true });
     }
 
-    /** Takes away the message this element left in the banner of the checkout, if any. */
+    /** Takes away the message a Klarna row left in the banner of the checkout, if any. */
     #clearBanner() {
-        if (!this.#banner) return;
-        this.#banner = false;
+        if (!shared.banner) return;
+        shared.banner = false;
         this.context.setError?.(null);
     }
 

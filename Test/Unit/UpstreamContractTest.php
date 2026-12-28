@@ -36,6 +36,9 @@ class UpstreamContractTest extends TestCase
     private const PAGE_CONTEXT = 'Klarna\Kp\Model\Frontend\CheckoutPageContext';
     private const PAYMENT_METHOD = 'Klarna\Kp\Model\Payment\Kp';
     private const ORDER_PLACEMENT = 'Klarna\Kp\Model\Placement\Authorize';
+    private const METHOD_LIST = 'Klarna\Kp\Model\PaymentMethods\PaymentMethodsRetriever';
+    private const METHOD_LIST_ENTRIES = 'Klarna\Kp\Model\PaymentMethods\KlarnaPaymentMethodsMerger';
+    private const METHOD_CONSTANTS = 'Klarna\Kp\Model\PaymentMethods\PaymentMethodConstants';
 
     protected function setUp(): void
     {
@@ -105,6 +108,7 @@ class UpstreamContractTest extends TestCase
         return [
             'the callback token' => ['getAuthTokenCallbackToken'],
             'the express checkout mark' => ['isKecSession'],
+            'the payment options and their names' => ['getPaymentMethodInfo'],
         ];
     }
 
@@ -224,6 +228,33 @@ class UpstreamContractTest extends TestCase
     {
         self::assertSame($code, $this->upstream(self::PAYMENT_METHOD)->getConstant($constant), $breaks);
         self::assertSame(1, preg_match(AssignAuthorizationToken::METHOD_PATTERN, $code), $breaks);
+    }
+
+    public function testTheTitleOfAnOptionCanBeReplaced(): void
+    {
+        $class = $this->upstream(self::PAYMENT_METHOD);
+
+        self::assertFalse($class->isFinal(), 'No plugin can watch it.');
+        foreach (['getCode', 'getTitle'] as $name) {
+            self::assertTrue($class->hasMethod($name) && $class->getMethod($name)->isPublic(), $name);
+            self::assertFalse($class->getMethod($name)->isFinal() || $class->getMethod($name)->isStatic(), $name);
+        }
+    }
+
+    public function testTheListOfTheMethodsAsksForTheSessionWithoutAnOption(): void
+    {
+        // The names of the options are read from this call. With a value of the option of its own it would count as
+        // the call of a caller that chose, whose session is left alone.
+        self::assertStringContainsString('->sendRequest($quote)', $this->source(self::METHOD_LIST));
+    }
+
+    public function testTheListNamesAMethodByThePrefixAndTheIdentifierOfTheOption(): void
+    {
+        self::assertStringContainsString(
+            'PaymentMethodConstants::KLARNA_PREFIX . $method["identifier"]',
+            $this->source(self::METHOD_LIST_ENTRIES)
+        );
+        self::assertSame('klarna_', $this->upstream(self::METHOD_CONSTANTS)->getConstant('KLARNA_PREFIX'));
     }
 
     public function testTheMethodTakesTheDataOfTheOrderRequest(): void

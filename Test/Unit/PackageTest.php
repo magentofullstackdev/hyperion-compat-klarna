@@ -15,6 +15,9 @@ class PackageTest extends TestCase
     private const MODULE_DIR = __DIR__ . '/../..';
     private const MODULE_NAME = 'Magentofullstackdev_HyperionCompatKlarna';
 
+    /** The phrases of the PHP code that the language packs of Magento do not have. */
+    private const PHRASES_OF_THE_CODE = ['Klarna: %1'];
+
     public function testThePackageTakesItsVersionFromTheTag(): void
     {
         $manifest = $this->manifest();
@@ -40,15 +43,26 @@ class PackageTest extends TestCase
         foreach ($this->sources() as $source) {
             preg_match_all('/^use (Magento|Magentofullstackdev)\\\\(\w+)\\\\/m', $source, $imports, PREG_SET_ORDER);
             foreach ($imports as [, $vendor, $module]) {
-                if ($module === 'HyperionCompatKlarna') {
-                    continue;
+                if ($module !== 'HyperionCompatKlarna') {
+                    $packages[] = $this->package($vendor, $module);
                 }
-                $name = strtolower((string)preg_replace('/(?<!^)[A-Z]/', '-$0', $module));
-                $packages[] = strtolower($vendor) . ($module === 'Framework' ? '/framework' : '/module-' . $name);
+            }
+        }
+
+        // A di.xml names classes too: here the two of the rate limiter.
+        foreach (['etc/di.xml', 'etc/frontend/di.xml', 'etc/webapi_rest/di.xml'] as $file) {
+            $types = $this->xpath($file)->query('/config/type[starts-with(@name, "Magento")]/@name');
+            self::assertInstanceOf(\DOMNodeList::class, $types);
+            foreach ($types as $type) {
+                [$vendor, $module] = explode('\\', (string)$type->nodeValue);
+                if ($module !== 'HyperionCompatKlarna') {
+                    $packages[] = $this->package($vendor, $module);
+                }
             }
         }
 
         self::assertContains('magento/framework', $packages);
+        self::assertContains('magentofullstackdev/module-hyperion-core', $packages);
         self::assertSame(
             [],
             array_values(array_diff(array_unique($packages), array_keys($this->manifest()['require'])))
@@ -67,7 +81,7 @@ class PackageTest extends TestCase
         );
     }
 
-    public function testTheModuleLoadsAfterTheTwoItConnects(): void
+    public function testTheModuleLoadsAfterTheOnesItConnects(): void
     {
         $nodes = $this->xpath('etc/module.xml')
             ->query('/config/module[@name="' . self::MODULE_NAME . '"]/sequence/module/@name');
@@ -77,7 +91,10 @@ class PackageTest extends TestCase
             $sequence[] = $node->nodeValue;
         }
 
-        self::assertSame(['Magentofullstackdev_HyperionCheckout', 'Klarna_Kp'], $sequence);
+        self::assertSame(
+            ['Magentofullstackdev_HyperionCore', 'Magentofullstackdev_HyperionCheckout', 'Klarna_Kp'],
+            $sequence
+        );
     }
 
     /**
@@ -95,7 +112,7 @@ class PackageTest extends TestCase
      * @param string $locale
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('catalogs')]
-    public function testTheCatalogTranslatesThePhrasesOfTheRendererEntryAndNoOther(string $locale): void
+    public function testTheCatalogTranslatesThePhrasesOfTheModuleAndNoOther(string $locale): void
     {
         $nodes = $this->xpath('etc/frontend/di.xml')->query('//item[@translate="true"]');
         self::assertInstanceOf(\DOMNodeList::class, $nodes);
@@ -106,7 +123,7 @@ class PackageTest extends TestCase
         $catalog = $this->catalog($locale);
 
         self::assertNotEmpty($phrases);
-        self::assertSame($phrases, array_keys($catalog));
+        self::assertSame([...$phrases, ...self::PHRASES_OF_THE_CODE], array_keys($catalog));
         foreach ($catalog as $source => $translation) {
             self::assertNotSame('', trim($translation), 'No translation for: ' . $source);
         }
@@ -132,8 +149,22 @@ class PackageTest extends TestCase
             array_push($phrases, ...array_map('stripslashes', $calls[1]));
         }
 
-        // A phrase of Magento itself, translated by the language packs.
-        self::assertSame(['Invalid Form Key. Please refresh the page.'], $phrases);
+        // The first one is a phrase of Magento itself, translated by the language packs.
+        self::assertSame(['Invalid Form Key. Please refresh the page.', ...self::PHRASES_OF_THE_CODE], $phrases);
+    }
+
+    /**
+     * The Composer package of a module of Magento or Hyperion.
+     *
+     * @param string $vendor
+     * @param string $module
+     * @return string
+     */
+    private function package(string $vendor, string $module): string
+    {
+        $name = strtolower((string)preg_replace('/(?<!^)[A-Z]/', '-$0', $module));
+
+        return strtolower($vendor) . ($module === 'Framework' ? '/framework' : '/module-' . $name);
     }
 
     /**

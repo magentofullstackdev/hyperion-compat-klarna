@@ -44,6 +44,9 @@ function plant(files) {
         'hyperion/HyperionCheckout/Api/PublicInterface.php': "<?php\n/**\n * Public.\n *\n * @api\n */\ninterface PublicInterface {}\n",
         'hyperion/HyperionCheckout/Model/Payment/RendererPool.php': "<?php\n/**\n * The pool.\n *\n * @api\n */\nclass RendererPool {}\n",
         'hyperion/HyperionCheckout/Model/Internal.php': "<?php\n/**\n * Internal.\n */\nclass Internal {}\n",
+        'hyperion/HyperionCheckout/Model/Configured.php': "<?php\n/**\n * Not public, its constructor is.\n *\n * @internal\n */\nclass Configured\n{\n"
+            + '    /**\n     * @api\n     * @param array $routes\n     */\n    public function __construct(private readonly array $routes = []) {}\n\n'
+            + '    /**\n     * @return array\n     */\n    public function routes(): array { return $this->routes; }\n}\n',
         ...files,
     };
     for (const [path, content] of Object.entries(all)) {
@@ -138,6 +141,55 @@ test('a Hyperion class that is not marked @api is found, in PHP and in XML', () 
     const { module, hyperion } = plant({
         'module/Model/Options.php': "<?php\nuse Magentofullstackdev\\HyperionCheckout\\Model\\Internal;\n",
         'module/etc/frontend/di.xml': '<config><type name="Magentofullstackdev\\HyperionCheckout\\Model\\Internal"/></config>\n',
+    });
+    const problems = checkApiMarkers(module, hyperion);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /Internal is not marked @api/);
+});
+
+const CONFIGURED = 'Magentofullstackdev\\HyperionCheckout\\Model\\Configured';
+
+test('a class whose constructor is public may get arguments in a di.xml, and a test may name it', () => {
+    const { module, hyperion } = plant({
+        'module/etc/frontend/di.xml': `<config><type name="${CONFIGURED}"><arguments><argument name="routes" xsi:type="array"/></arguments></type></config>\n`,
+        'module/Test/Unit/Etc/DiConfigTest.php': `<?php\n$type = '${CONFIGURED}';\n`,
+    });
+    assert.deepEqual(checkApiMarkers(module, hyperion), []);
+});
+
+for (const [where, path, content] of [
+    ['the code of the module', 'Model/Options.php', `<?php\nuse ${CONFIGURED};\n`],
+    ['another XML file', 'etc/events.xml', `<config><event name="x"><observer name="y" instance="${CONFIGURED}"/></event></config>\n`],
+]) {
+    test(`a class whose constructor alone is public is found in ${where}`, () => {
+        const { module, hyperion } = plant({ [`module/${path}`]: content });
+        const problems = checkApiMarkers(module, hyperion);
+        assert.equal(problems.length, 1);
+        assert.match(problems[0], new RegExp(`^${path.replaceAll('.', '\\.')}:\\d+: .*Configured is public for the arguments a di\\.xml gives it only`));
+    });
+}
+
+for (const [what, xml] of [
+    ['injected into another class', `<type name="X"><arguments><argument name="y" xsi:type="object">${CONFIGURED}</argument></arguments></type>`],
+    ['the base of a virtual type', `<virtualType name="X" type="${CONFIGURED}"><arguments><argument name="routes" xsi:type="array"/></arguments></virtualType>`],
+    ['given another lifetime', `<type name="${CONFIGURED}" shared="false"/>`],
+    ['given a plugin next to its arguments', `<type name="${CONFIGURED}"><arguments><argument name="routes" xsi:type="array"/></arguments><plugin name="p" type="X"/></type>`],
+    ['given arguments in one place and injected in another', `<type name="${CONFIGURED}"><arguments><argument name="routes" xsi:type="array"/></arguments></type><type name="X"><arguments><argument name="y" xsi:type="object">${CONFIGURED}</argument></arguments></type>`],
+]) {
+    test(`a class whose constructor alone is public is found in a di.xml when it is ${what}`, () => {
+        const { module, hyperion } = plant({ 'module/etc/frontend/di.xml': `<config>${xml}</config>\n` });
+        const problems = checkApiMarkers(module, hyperion);
+        assert.equal(problems.length, 1);
+        assert.match(problems[0], /^etc\/frontend\/di\.xml:1: .*Configured is public for the arguments a di\.xml gives it only/);
+    });
+}
+
+test('a mark on another method than the constructor does not count', () => {
+    const { module, hyperion } = plant({
+        'module/etc/frontend/di.xml': '<config><type name="Magentofullstackdev\\HyperionCheckout\\Model\\Internal"/></config>\n',
+        'hyperion/HyperionCheckout/Model/Internal.php': '<?php\n/**\n * Internal.\n */\nclass Internal\n{\n'
+            + '    /**\n     * @api\n     */\n    public function hit(): bool { return true; }\n\n'
+            + '    /**\n     * Starts empty.\n     */\n    public function __construct() {}\n}\n',
     });
     const problems = checkApiMarkers(module, hyperion);
     assert.equal(problems.length, 1);

@@ -8,8 +8,10 @@ namespace Magentofullstackdev\HyperionCompatKlarna\Test\Unit\Plugin;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\DataObject;
 use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Payment\Model\MethodInterface;
 use Magento\Quote\Model\Quote;
 use Magento\Store\Model\ScopeInterface;
+use Magentofullstackdev\HyperionCompatKlarna\Model\OptionTitles;
 use Magentofullstackdev\HyperionCompatKlarna\Model\SessionState;
 use Magentofullstackdev\HyperionCompatKlarna\Plugin\SessionWithoutCallback;
 use PHPUnit\Framework\TestCase;
@@ -25,6 +27,9 @@ class SessionWithoutCallbackTest extends TestCase
     /** @var SessionState */
     private SessionState $state;
 
+    /** @var OptionTitles */
+    private OptionTitles $titles;
+
     /** @var list<array{0: string, 1: mixed}> every call that reached the extension, in order */
     private array $calls;
 
@@ -34,6 +39,7 @@ class SessionWithoutCallbackTest extends TestCase
     protected function setUp(): void
     {
         $this->state = new SessionState();
+        $this->titles = new OptionTitles();
         $this->calls = [];
         $this->logged = [];
     }
@@ -46,7 +52,13 @@ class SessionWithoutCallbackTest extends TestCase
             ->with('hyperion_checkout/general/enabled', ScopeInterface::SCOPE_STORE, self::STORE_ID)
             ->willReturn(true);
         $session = self::session('');
-        $plugin = new SessionWithoutCallback($scopeConfig, $this->state, $this->logger(), $this->services(null));
+        $plugin = new SessionWithoutCallback(
+            $scopeConfig,
+            $this->state,
+            $this->titles,
+            $this->logger(),
+            $this->services(null)
+        );
 
         self::assertSame(
             $session,
@@ -333,6 +345,46 @@ class SessionWithoutCallbackTest extends TestCase
     }
 
     /**
+     * @return array<string, array{array<string, mixed>, bool, string|null}>
+     */
+    public static function callersOfTheSession(): array
+    {
+        return [
+            'the list of the Hyperion checkout' => [[], true, 'Klarna: Pay later'],
+            'a store view with another checkout' => [[], false, null],
+            'a headless checkout, which chose the option itself' => [self::WITHOUT_CALLBACK, true, null],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     * @param bool $hyperionCheckout
+     * @param string|null $title
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('callersOfTheSession')]
+    public function testTheNamesOfTheOptionsAreReadForTheHyperionCheckoutOnly(
+        array $options,
+        bool $hyperionCheckout,
+        ?string $title
+    ): void {
+        $session = new class {
+            /**
+             * @return array<int, array{identifier: string, name: string}>
+             */
+            public function getPaymentMethodInfo(): array
+            {
+                return [['identifier' => 'pay_later', 'name' => 'Pay later']];
+            }
+        };
+        $method = $this->createStub(MethodInterface::class);
+        $method->method('getCode')->willReturn('klarna_pay_later');
+
+        self::assertSame($session, $this->ask($session, $this->services(null), $options, $hyperionCheckout));
+        $this->titles->titleList(self::CART_ID, [$method]);
+        self::assertSame($title, $this->titles->titleOf($method));
+    }
+
+    /**
      * Calls the plugin the way the extension's callers do.
      *
      * @param mixed $answer what the extension answers; an exception is thrown
@@ -349,7 +401,7 @@ class SessionWithoutCallbackTest extends TestCase
     ): mixed {
         $scopeConfig = $this->createStub(ScopeConfigInterface::class);
         $scopeConfig->method('isSetFlag')->willReturn($hyperionCheckout);
-        $plugin = new SessionWithoutCallback($scopeConfig, $this->state, $this->logger(), $services);
+        $plugin = new SessionWithoutCallback($scopeConfig, $this->state, $this->titles, $this->logger(), $services);
 
         return $plugin->aroundSendRequest(new \stdClass(), $this->extension($answer), $this->quote(), $options);
     }

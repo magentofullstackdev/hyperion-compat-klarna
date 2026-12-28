@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Copyright (c) 2026 Sergiu Ro - magentofullstackdev
+-->
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="urn:magento:module:Magento_Store:etc/config.xsd">
+    <default>
+        <hyperion_compat_klarna>
+            <security>
+                <!-- Requests of one client to the session controller per 10 seconds, counted by Hyperion's rate
+                     limiter; 0 for no limit. -->
+                <session_limit>20</session_limit>
+            </security>
+        </hyperion_compat_klarna>
+    </default>
+</config>

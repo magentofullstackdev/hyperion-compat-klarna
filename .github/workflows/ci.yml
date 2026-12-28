@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           files="$(git -C adapter archive --format=tar HEAD | tar -t)"
-          for needed in registration.php composer.json etc/module.xml etc/di.xml etc/events.xml etc/frontend/di.xml etc/frontend/routes.xml etc/webapi_rest/di.xml Controller/Session/Index.php Plugin/SessionWithoutCallback.php Model/SessionState.php Model/Hyperion/PaymentsOptions.php Observer/AssignAuthorizationToken.php view/frontend/layout/hyperion_checkout_index.xml view/frontend/web/js/hyperion/payments.js i18n/en_US.csv i18n/it_IT.csv; do
+          for needed in registration.php composer.json etc/module.xml etc/config.xml etc/di.xml etc/events.xml etc/frontend/di.xml etc/frontend/routes.xml etc/webapi_rest/di.xml Controller/Session/Index.php Plugin/SessionWithoutCallback.php Plugin/TitleOptionsOfTheList.php Plugin/OptionTitle.php Model/OptionTitles.php Model/SessionState.php Model/Hyperion/PaymentsOptions.php Observer/AssignAuthorizationToken.php Observer/ForgetOptionTitles.php view/frontend/layout/hyperion_checkout_index.xml view/frontend/web/js/hyperion/payments.js i18n/en_US.csv i18n/it_IT.csv; do
             grep -qxF "$needed" <<<"$files" || { echo "missing from the archive: $needed"; exit 1; }
           done
           if grep -E '^(frontend|e2e|scripts|Test|\.github)/' <<<"$files"; then echo "tooling in the archive"; exit 1; fi
@@ -108,7 +108,7 @@ jobs:
           composer config repositories.hyperion composer https://repo.hyperionfront.dev
           composer config minimum-stability beta
           composer config prefer-stable true
-          composer require "magentofullstackdev/module-hyperion-checkout:^0.9.0-beta.10 || ^1.0" --no-interaction --no-progress
+          composer require "magentofullstackdev/module-hyperion-checkout:^0.9.0-beta.11 || ^1.0" --no-interaction --no-progress
       - name: Copy the adapter into app/code
         # The project autoloads app/code, so the classes resolve without the Composer
         # package, whose requirement on Klarna's extension cannot be met here.

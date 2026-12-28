@@ -47,11 +47,35 @@
         <plugin name="hyperion_compat_klarna_session_without_callback"
                 type="Magentofullstackdev\HyperionCompatKlarna\Plugin\SessionWithoutCallback"/>
     </type>
+    <type name="Magento\Quote\Api\PaymentMethodManagementInterface">
+        <plugin name="hyperion_compat_klarna_title_options_of_the_list"
+                type="Magentofullstackdev\HyperionCompatKlarna\Plugin\TitleOptionsOfTheList"/>
+    </type>
+    <type name="Klarna\Kp\Model\Payment\Kp">
+        <plugin name="hyperion_compat_klarna_option_title"
+                type="Magentofullstackdev\HyperionCompatKlarna\Plugin\OptionTitle"/>
+    </type>
     <type name="Magentofullstackdev\HyperionCompatKlarna\Controller\Session\Index">
         <arguments>
             <!-- The provider Klarna's extension adds to the checkout configuration: asking it refreshes the
                  Klarna session of the session cart and returns the client token with the categories. -->
             <argument name="klarnaConfig" xsi:type="object">Klarna\Kp\Model\ConfigProvider\KpConfigProvider</argument>
+        </arguments>
+    </type>
+    <!-- The session controller answers every visitor and may ask Klarna: it has a budget of requests per client
+         in Hyperion's rate limiter. The limit is in etc/config.xml. -->
+    <type name="Magentofullstackdev\HyperionCore\Plugin\Framework\App\Action\RateLimitPlugin">
+        <arguments>
+            <argument name="routes" xsi:type="array">
+                <item name="hyperioncompatklarna_session_index" xsi:type="string">compat_klarna_session</item>
+            </argument>
+        </arguments>
+    </type>
+    <type name="Magentofullstackdev\HyperionCore\Model\Security\RateLimiter">
+        <arguments>
+            <argument name="groups" xsi:type="array">
+                <item name="compat_klarna_session" xsi:type="string">hyperion_compat_klarna/security/session_limit</item>
+            </argument>
         </arguments>
     </type>
 </config>

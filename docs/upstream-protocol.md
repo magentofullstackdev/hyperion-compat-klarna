@@ -10,7 +10,8 @@ show.
 
 The adapter contains no code of Klarna's extension. It uses one of the
 extension's storefront routes, its checkout configuration provider, one
-option of its session entry point, one block name of its layout, one
+option of its session entry point, the option names of its session record,
+the title of its payment method, one block name of its layout, one
 configuration path, and Klarna Payments' JavaScript library as the extension
 itself loads it.
 
@@ -59,6 +60,8 @@ itself loads it.
 |---|---|---|
 | `Klarna\Kp\Model\Initialization\Action::sendRequest(CartInterface, array $options)` | class marked internal | a plugin adds the option `disableAuthorizationCallback` and reads `getAuthTokenCallbackToken()` of the result |
 | `Klarna\Kp\Model\QuoteRepository::getActiveByQuote(CartInterface)`, `markInactive(Quote)` | class marked internal | before the extension is asked, the plugin reads the cart's active session (`getAuthTokenCallbackToken()`, `isKecSession()`) and retires one that registers a callback, as the extension does when the customer type changes |
+| `Klarna\Kp\Model\Quote::getPaymentMethodInfo()`: `identifier` and `name` of each option | class marked internal | the names of the rows, read from the session record `Action::sendRequest()` returns |
+| `Klarna\Kp\Model\Payment\Kp::getTitle()`, `getCode()` | class marked internal | a plugin answers with the name of the option for a method that stands in the list of a cart |
 | `Klarna\Kp\Model\ConfigProvider\KpConfigProvider` | class marked internal, used through `Magento\Checkout\Model\ConfigProviderInterface` | the session controller reads `payment.klarna_kp`: `client_token`, `success`, `message`, `available_methods`, `is_kec_session`, `b2b_enabled`, and `title` and `logo` of each `klarna_<category>` block |
 | `Klarna\Kp\Model\Initialization\KlarnaQuoteHandler::createKlarnaQuote(CartInterface, bool)`, `Klarna\Kp\Model\Api\Builder\Nodes\MerchantUrls` | classes marked internal, not called | the rule the controller relies on: a session whose record has an empty callback token was created without an authorization URL |
 | `Klarna\Kp\Model\Frontend\CheckoutPageContext` | class marked internal, not called | limits the extension's method list to its checkout pages and the web API routes named above; the configuration provider does not consult it, which is why the adapter's own route gets an answer |
@@ -72,10 +75,38 @@ itself loads it.
 
 Nothing of the extension's session classes is marked `@api` in 4.16.0 (its
 `@api` surface is its storefront controllers, its authorization callback
-handler and its GraphQL resolver), so the first six rows are the ones to
+handler and its GraphQL resolver), so the rows marked internal are the ones to
 read again on every update. The adapter asks the configuration provider instead of
 the session entry point so that the extension's own validation (enabled,
 country, currency) runs before any session is created.
+
+## The names of the rows
+
+The extension lists one method object per option and answers the same title to
+`getTitle()` for every one of them ("Klarna Payments", or the name of the
+option saved on the cart); its own checkout takes the names from the
+configuration provider instead. The Hyperion checkout prints the titles of
+Magento's list. The adapter therefore
+
+- reads `identifier` and `name` of each option from the session record the
+  extension's entry point returns while the list is built, for the sessions
+  the adapter asked for without a callback,
+- notes, after Magento's `PaymentMethodManagementInterface::getList()` built
+  the list of that cart, which method objects stand in it,
+- and answers `getTitle()` of those objects with the name of their option.
+
+No request to Klarna is added: the names arrive with the session. They depend
+on the country of the address and on the locale of the store view ("Pay with
+Klarna" for Italy, "Pay in full" and "Pay later" for Germany, in English). A
+name without "Klarna" in it gets the prefix "Klarna: ", because "Pay later"
+alone does not say who offers it.
+
+The title of a method outside such a list stays the extension's. That matters
+for the order: Magento asks the method for its title once more while it places
+the order and stores the answer, and the extension prints that value after
+the word "Klarna" in the admin and in emails. The order request builds no list
+of its own; for an extension that builds one there, the adapter drops its
+titles on `checkout_submit_before`, before Magento copies the payment.
 
 ## The authorization callback
 

@@ -24,7 +24,8 @@
         "magento/module-payment": "^100.4",
         "magento/module-quote": "^101.2",
         "magento/module-store": "^101.1",
-        "magentofullstackdev/module-hyperion-checkout": "^0.9.0-beta.10 || ^1.0"
+        "magentofullstackdev/module-hyperion-checkout": "^0.9.0-beta.11 || ^1.0",
+        "magentofullstackdev/module-hyperion-core": "^0.9.0-beta.11 || ^1.0"
     },
     "autoload": {
         "files": [

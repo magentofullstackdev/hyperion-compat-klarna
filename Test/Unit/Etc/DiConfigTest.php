@@ -8,18 +8,24 @@ namespace Magentofullstackdev\HyperionCompatKlarna\Test\Unit\Etc;
 use Magento\Checkout\Model\ConfigProviderInterface;
 use Magento\Framework\App\Action\HttpPostActionInterface;
 use Magento\Framework\Event\ObserverInterface;
+use Magento\Quote\Api\PaymentMethodManagementInterface;
 use Magentofullstackdev\HyperionCheckout\Api\ExtensionOptionsProviderInterface;
 use Magentofullstackdev\HyperionCheckout\Model\Payment\RendererPool;
 use Magentofullstackdev\HyperionCompatKlarna\Controller\Session\Index;
 use Magentofullstackdev\HyperionCompatKlarna\Model\Hyperion\PaymentsOptions;
 use Magentofullstackdev\HyperionCompatKlarna\Observer\AssignAuthorizationToken;
+use Magentofullstackdev\HyperionCompatKlarna\Observer\ForgetOptionTitles;
+use Magentofullstackdev\HyperionCompatKlarna\Plugin\OptionTitle;
 use Magentofullstackdev\HyperionCompatKlarna\Plugin\SessionWithoutCallback;
+use Magentofullstackdev\HyperionCompatKlarna\Plugin\TitleOptionsOfTheList;
+use Magentofullstackdev\HyperionCore\Model\Security\RateLimiter;
+use Magentofullstackdev\HyperionCore\Plugin\Framework\App\Action\RateLimitPlugin;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
 /**
- * The configuration files: the renderer entry and the codes it serves, the plugin, the route
- * and the observer.
+ * The configuration files: the renderer entry and the codes it serves, the plugins, the route
+ * with its budget of requests, and the observer.
  */
 class DiConfigTest extends TestCase
 {
@@ -28,6 +34,7 @@ class DiConfigTest extends TestCase
     private const FRONTEND_DI = 'etc/frontend/di.xml';
     private const WEB_API_DI = 'etc/webapi_rest/di.xml';
     private const SESSION_ENTRY_POINT = 'Klarna\Kp\Model\Initialization\Action';
+    private const PAYMENT_METHOD = 'Klarna\Kp\Model\Payment\Kp';
 
     private const PHRASES = [
         'group_name' => 'Klarna payment details',
@@ -208,28 +215,37 @@ class DiConfigTest extends TestCase
         self::assertStringContainsString('starts with a reserved prefix', $lines[0]);
     }
 
-    public function testTheSamePluginIsDeclaredInTheTwoAreasThatCreateSessions(): void
+    public function testTheSamePluginsAreDeclaredInTheTwoAreasThatListThePaymentMethods(): void
     {
         $declarations = [];
         foreach ([self::FRONTEND_DI, self::WEB_API_DI] as $file) {
-            $plugins = $this->elements($file, '//plugin');
-            self::assertCount(1, $plugins, $file);
-            $target = $plugins[0]->parentNode;
-            self::assertInstanceOf(\DOMElement::class, $target);
-            $declarations[$file] = [
-                $target->getAttribute('name'),
-                $plugins[0]->getAttribute('name'),
-                $plugins[0]->getAttribute('type'),
-                $plugins[0]->getAttribute('disabled'),
-            ];
+            foreach ($this->elements($file, '//plugin') as $plugin) {
+                $target = $plugin->parentNode;
+                self::assertInstanceOf(\DOMElement::class, $target);
+                $declarations[$file][] = [
+                    $target->getAttribute('name'),
+                    $plugin->getAttribute('name'),
+                    $plugin->getAttribute('type'),
+                    $plugin->getAttribute('disabled'),
+                ];
+            }
         }
 
         self::assertSame(
             [
-                self::SESSION_ENTRY_POINT,
-                'hyperion_compat_klarna_session_without_callback',
-                SessionWithoutCallback::class,
-                '',
+                [
+                    self::SESSION_ENTRY_POINT,
+                    'hyperion_compat_klarna_session_without_callback',
+                    SessionWithoutCallback::class,
+                    '',
+                ],
+                [
+                    PaymentMethodManagementInterface::class,
+                    'hyperion_compat_klarna_title_options_of_the_list',
+                    TitleOptionsOfTheList::class,
+                    '',
+                ],
+                [self::PAYMENT_METHOD, 'hyperion_compat_klarna_option_title', OptionTitle::class, ''],
             ],
             $declarations[self::FRONTEND_DI]
         );
@@ -274,11 +290,13 @@ class DiConfigTest extends TestCase
 
     public function testConfiguresNothingElse(): void
     {
+        $listing = [self::SESSION_ENTRY_POINT, PaymentMethodManagementInterface::class, self::PAYMENT_METHOD];
+
         self::assertSame(
-            [RendererPool::class, self::SESSION_ENTRY_POINT, Index::class],
+            [RendererPool::class, ...$listing, Index::class, RateLimitPlugin::class, RateLimiter::class],
             $this->configured(self::FRONTEND_DI)
         );
-        self::assertSame([self::SESSION_ENTRY_POINT], $this->configured(self::WEB_API_DI));
+        self::assertSame($listing, $this->configured(self::WEB_API_DI));
         self::assertSame([SessionWithoutCallback::class], $this->configured(self::GLOBAL_DI));
     }
 
@@ -295,18 +313,62 @@ class DiConfigTest extends TestCase
         self::assertTrue(is_subclass_of(Index::class, HttpPostActionInterface::class));
     }
 
-    public function testTheObserverIsRegisteredInEveryArea(): void
+    public function testTheSessionControllerHasABudgetOfRequests(): void
     {
-        $observers = $this->elements('etc/events.xml', '/config/event/observer');
+        $routes = $this->argument(RateLimitPlugin::class, 'routes');
+        $groups = $this->argument(RateLimiter::class, 'groups');
+        $route = $this->elements('etc/frontend/routes.xml', '/config/router[@id="standard"]/route')[0];
+        [, $controller, $action] = explode('/', PaymentsOptions::SESSION_PATH);
 
-        self::assertCount(1, $observers);
-        $event = $observers[0]->parentNode;
-        self::assertInstanceOf(\DOMElement::class, $event);
+        // Hyperion looks a request up by its full action name: the id of the route, not its front name.
+        $actionName = $route->getAttribute('id') . '_' . $controller . '_' . $action;
+        self::assertSame([$actionName], array_keys($routes));
+        self::assertSame([$routes[$actionName]], array_keys($groups), 'The group has no configuration path.');
+        // The names are shared with every other module: a general one could be taken twice.
+        self::assertStringStartsWith('compat_klarna_', $routes[$actionName]);
+        self::assertStringStartsWith('hyperion_compat_klarna/', $groups[$routes[$actionName]]);
+        $limits = $this->elements('etc/config.xml', '/config/default/' . $groups[$routes[$actionName]]);
+        self::assertCount(1, $limits, 'Without a default the route has no limit.');
+        self::assertSame('20', $limits[0]->textContent);
+    }
+
+    public function testTheObserversAreRegisteredInEveryArea(): void
+    {
+        $observers = [];
+        foreach ($this->elements('etc/events.xml', '/config/event/observer') as $observer) {
+            $event = $observer->parentNode;
+            self::assertInstanceOf(\DOMElement::class, $event);
+            self::assertTrue(is_subclass_of($observer->getAttribute('instance'), ObserverInterface::class));
+            $observers[$event->getAttribute('name')] = $observer->getAttribute('instance');
+        }
+
+        self::assertSame([
+            'payment_method_assign_data' => AssignAuthorizationToken::class,
+            // Magento dispatches it before it copies the payment, and the title of its method, to the order.
+            'checkout_submit_before' => ForgetOptionTitles::class,
+        ], $observers);
         // The order request runs in the web API area: a file of the frontend area would not be read there.
-        self::assertSame('payment_method_assign_data', $event->getAttribute('name'));
-        self::assertSame(AssignAuthorizationToken::class, $observers[0]->getAttribute('instance'));
-        self::assertTrue(is_subclass_of(AssignAuthorizationToken::class, ObserverInterface::class));
         self::assertFileDoesNotExist(self::MODULE_DIR . '/etc/frontend/events.xml');
+    }
+
+    /**
+     * The items of an array argument in etc/frontend/di.xml.
+     *
+     * @param string $class
+     * @param string $name
+     * @return array<string, string>
+     */
+    private function argument(string $class, string $name): array
+    {
+        $arguments = $this->elements(
+            self::FRONTEND_DI,
+            sprintf('/config/type[@name="%s"]/arguments/argument[@name="%s"]', $class, $name)
+        );
+        self::assertCount(1, $arguments, $class . ' gets no argument ' . $name);
+        // The object manager drops an argument the constructor does not have, without a word.
+        self::assertSame('array', $this->parameterTypes($class)[$name] ?? null);
+
+        return $this->value($arguments[0]);
     }
 
     /**

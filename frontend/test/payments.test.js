@@ -241,20 +241,25 @@ describe('the message of a method that goes away', () => {
         ]),
         ['a missing category', sessionAnswer({ categories: [] }), true],
         ['a form Klarna hides', sessionAnswer(), false],
-    ])('is set once, before the event that removes the row, for %s', async (_name, session, showForm) => {
+    ])('is the one of the event that removes the row and stands nowhere else, for %s', async (_name, session, showForm) => {
         klarna.answers.load = () => ({ show_form: showForm });
-        const eventsBefore = [];
-        const setError = createSpy(() => { eventsBefore.push(mounts[0].events.all.length); });
-        const { events } = await mount({ context: createContext({ session, setError }) });
-        expect(setError.calls).toEqual([[NOT_AVAILABLE]]);
-        expect(eventsBefore).toEqual([0]);
+        const { events, context } = await mount({ context: createContext({ session }) });
         expect(detailsOf(events, 'error')).toEqual([{ message: NOT_AVAILABLE, fatal: true }]);
+        // The checkout shows the message of the event: a banner with the same sentence would announce it twice.
+        expect(context.errors).toEqual([]);
     });
 
-    it('does not keep the row when the context cannot show it', async () => {
-        const session = sessionAnswer({ client_token: null, categories: [], reason: 'refused' });
-        const { events } = await mount({ context: createContext({ session, setError: undefined }) });
-        expect(detailsOf(events, 'error')).toEqual([{ message: NOT_AVAILABLE, fatal: true }]);
+    it('takes the message of an earlier failure away before the event', async () => {
+        const context = createContext({ session: createCheckoutError('server', 'down', 500) });
+        const { events } = await mount({ context });
+        expect(detailsOf(events, 'error')).toEqual([{ message: LOAD_FAILED, fatal: false }]);
+        const eventsBefore = [];
+        context.setError.implement((message) => { eventsBefore.push([message, events.all.length]); });
+        context.answerStorefront(SESSION_PATH, sessionAnswer({ client_token: null, categories: [], reason: 'refused' }));
+        context.setSnapshot(newCity('Lansing'));
+        await debounce();
+        expect(eventsBefore).toEqual([[null, 1]]);
+        expect(detailsOf(events, 'error').at(-1)).toEqual({ message: NOT_AVAILABLE, fatal: true });
     });
 
     it('stays when an order attempt finds out, which adds no other sentence', async () => {
@@ -262,7 +267,8 @@ describe('the message of a method that goes away', () => {
         const { element, events } = await mount({ context });
         context.answerStorefront(SESSION_PATH, sessionAnswer({ client_token: null, categories: [], reason: 'refused' }));
         expect(await element.validate()).toBe(false);
-        expect(context.errors.at(-1)).toBe(NOT_AVAILABLE);
+        expect(detailsOf(events, 'error').at(-1)).toEqual({ message: NOT_AVAILABLE, fatal: true });
+        expect(context.errors).toEqual([null]);
         expect(detailsOf(events, 'invalid')).toEqual([]);
     });
 
@@ -271,8 +277,9 @@ describe('the message of a method that goes away', () => {
         context.answerStorefront(SESSION_PATH, sessionAnswer({ client_token: null, categories: [], reason: 'refused' }));
         context.setSnapshot({ ...newCity('Lansing'), isPlacingOrder: true });
         const error = await rejectionOf(element.getPaymentData(signal()));
+        // The checkout withdraws the row on the event and ends the step itself: the rejection is for a caller that waits on.
         expect(error).toMatchObject({ message: NOT_AVAILABLE, expected: true, reason: 'incomplete' });
-        expect(context.errors).toEqual([NOT_AVAILABLE]);
+        expect(context.errors).toEqual([]);
     });
 });
 
@@ -348,6 +355,20 @@ describe('one sentence in one place', () => {
         expect(detailsOf(events, 'invalid')).toEqual([{ message: NOT_APPROVED }]);
     });
 
+    it.each([
+        ['the same row, started over by the checkout', PAY_LATER, true],
+        ['another Klarna row', PAY_NOW, false],
+    ])('a load that succeeds in a new element takes the message of the failed one away: %s', async (_name, method, removed) => {
+        const context = createContext({ session: down() });
+        const first = await mount({ context });
+        expect(detailsOf(first.events, 'error')).toEqual([{ message: LOAD_FAILED, fatal: false }]);
+        if (removed) first.unmount();
+        context.answerStorefront(SESSION_PATH, sessionAnswer());
+        const second = await mount({ context, method });
+        expect(typesOf(second.events)).toEqual(['ready', 'valid']);
+        expect(context.errors).toEqual([null]);
+    });
+
     it('a load that succeeds takes the message of the failed one before it away, once', async () => {
         const { events, context } = await mount();
         context.answerStorefront(SESSION_PATH, down());
@@ -377,7 +398,7 @@ describe('one sentence in one place', () => {
         expect(context.errors).toEqual([]);
     });
 
-    it('a load that succeeds after the method was given up leaves that message alone', async () => {
+    it('a load that succeeds after the method was given up touches no message', async () => {
         const { events, context } = await mount();
         context.answerStorefront(SESSION_PATH, down());
         context.setSnapshot(newCity('Lansing'));
@@ -389,7 +410,8 @@ describe('one sentence in one place', () => {
         context.setSnapshot(newCity('Flint'));
         await debounce();
         expect(typesOf(events).at(-1)).toBe('valid');
-        expect(context.errors).toEqual([NOT_AVAILABLE]);
+        // The one call took the message of the first failure away when the method was given up.
+        expect(context.errors).toEqual([null]);
     });
 
     it('leaves a message alone that is not its own', async () => {
