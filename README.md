@@ -10,7 +10,7 @@ It works with Klarna's extension, it does not replace it: the Klarna session, th
 
 - Shows the payment methods of Klarna Payments (`klarna_pay_later`, `klarna_pay_now`, ...: whatever Klarna offers for the cart) as rows of the Hyperion checkout, with Klarna's own form inside the selected row. Each row reads the name Klarna gives the option for the shopper's country and the language of the store view: "Pay with Klarna" for an Italian address, "Klarna: Pay later" and "Klarna: Pay in full" for a German one (the prefix is added to a name that does not say Klarna).
 - Loads nothing from Klarna on the checkout before the shopper selects a Klarna method.
-- Asks Klarna again whenever the address, the cart, the shipping method or the totals change, so Klarna always sees the cart the order is placed for.
+- Asks Klarna again whenever the address, the cart, the shipping method or the totals change, so Klarna always sees the cart the order is placed for, and the sentence in its form ("3 payments of ...") is the one for the shopper's country and the current total.
 - On Place Order opens Klarna's purchase flow. An approved purchase places the order with Klarna's authorization; a purchase that is not approved or not completed leaves the shopper on the checkout with a message and the cart untouched.
 - After the order sends the shopper through the route of Klarna's extension to the success page.
 - Phrases in English and Italian.
@@ -68,6 +68,8 @@ Three things differ from a Luma store:
 | Each payment option Klarna offers its sample customers: Italy (pay later), Germany (pay later, pay now) | paid |
 | Signed-in customer | paid, the order belongs to the customer |
 | The names of the rows: Italy, Germany, and the country changed from Germany to Italy in one page view | every row reads Klarna's name of its option, no two read the same, and the names follow the country; the order keeps Klarna's plain name |
+| Klarna's sentence in the selected row, in a store whose default country is neither: Germany, then Italy in one page view, then a coupon | the sentence of each country, the installments of the new total, one open Klarna session for the cart; pays |
+| The same sentence for a signed-in customer: the stored Italian address, then a new German one, then a reload | the sentence of the address each time, one open Klarna session for the cart |
 | The sample customer Klarna refuses | Klarna says so in its own flow; back on the checkout with a message, announced once, focus on the Place Order button, no order, the cart intact; another method then pays in the same checkout |
 | The purchase flow closed by the shopper | a message, announced once, focus on the Place Order button, no order, the cart intact; the second attempt pays |
 | Klarna approves and the order request fails on its way | a message, no order, the cart intact; the next attempt asks Klarna again and pays |
@@ -104,7 +106,7 @@ Klarna's purchase flow was measured in Chromium (an overlay of the page) and in 
 
 ## How it works
 
-One entry in Hyperion's payment renderer pool, one custom element, one storefront controller for the client token, three plugins (Klarna's session without its callback, and two that give the rows their names) and two observers (the authorization of the order request, and Klarna's plain name for the order): [docs/upstream-protocol.md](docs/upstream-protocol.md) lists every point of Klarna's extension the adapter relies on, which is what to read again before raising the version constraint.
+One entry in Hyperion's payment renderer pool, one custom element, one storefront controller for the client token, three plugins (Klarna's session, without its callback and for the shopper's country, and two that give the rows their names) and two observers (the authorization of the order request, and Klarna's plain name for the order): [docs/upstream-protocol.md](docs/upstream-protocol.md) lists every point of Klarna's extension the adapter relies on, which is what to read again before raising the version constraint.
 
 ## Development
 

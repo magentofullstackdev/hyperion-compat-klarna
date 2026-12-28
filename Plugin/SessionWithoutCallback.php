@@ -36,6 +36,13 @@ use Psr\Log\LoggerInterface;
  * option itself gets exactly what it asked for, and an express checkout
  * session is left alone.
  *
+ * A session made for another country is retired the same way. Klarna's client
+ * token keeps the country its session was created for, and Klarna's form takes
+ * its sentence (the installments, the notice on the cost of credit) from the
+ * token. The extension only updates the session when the shopper gives an
+ * address, so the form would go on with the offer for the country the checkout
+ * opened with, the default one of the store, or with no offer at all.
+ *
  * The plugin also notes what the session it hands back says: whether it carries
  * a callback, for the controller that serves the client token, and in a store
  * view whose checkout is Hyperion's the names of its payment options, for the
@@ -51,6 +58,12 @@ class SessionWithoutCallback
 
     /** The item of `$klarnaServices` that finds and retires the session of a cart. */
     public const SERVICE_SESSIONS = 'sessions';
+
+    /** The item of `$klarnaServices` that knows the country the shopper gave. */
+    public const SERVICE_COUNTRY = 'country';
+
+    /** The most sessions of a cart one request retires. */
+    private const RETIRE_LIMIT = 5;
 
     /**
      * @param ScopeConfigInterface $scopeConfig
@@ -90,7 +103,7 @@ class SessionWithoutCallback
             $magentoQuote->getStoreId()
         );
         if ($withoutCallback) {
-            $this->retireSessionWithCallback($magentoQuote);
+            $this->retireUnfitSessions($magentoQuote);
             $options[self::OPTION] = true;
         }
 
@@ -108,7 +121,11 @@ class SessionWithoutCallback
     }
 
     /**
-     * Retires the active session of the cart when it registers an authorization callback.
+     * Retires the active session of the cart when it registers an authorization callback or was made for
+     * another country than the one of the shopper.
+     *
+     * Two requests at the same time can leave a cart with two active sessions, and the extension goes on with
+     * the older one when the newer one is gone: the search goes on until the session it would find fits.
      *
      * A failure is logged and stops nothing: the extension is asked all the same, and whether its answer
      * carries a callback is noted from that answer.
@@ -116,7 +133,7 @@ class SessionWithoutCallback
      * @param CartInterface $magentoQuote
      * @return void
      */
-    private function retireSessionWithCallback(CartInterface $magentoQuote): void
+    private function retireUnfitSessions(CartInterface $magentoQuote): void
     {
         $sessions = $this->klarnaServices[self::SERVICE_SESSIONS] ?? null;
         if (!is_object($sessions)
@@ -127,19 +144,32 @@ class SessionWithoutCallback
         }
         $cartId = (int) $magentoQuote->getId();
         try {
-            $session = $this->activeSession($sessions, $magentoQuote);
-            if ($session === null || $this->hasCallback($session) !== true || $this->isExpressSession($session)) {
-                return;
+            for ($retired = 0; $retired < self::RETIRE_LIMIT; $retired++) {
+                $session = $this->activeSession($sessions, $magentoQuote);
+                if ($session === null || $this->isExpressSession($session)) {
+                    return;
+                }
+                if ($this->hasCallback($session) === true) {
+                    $sessions->markInactive($session);
+                    $this->logger->info(
+                        'Hyperion Klarna adapter: the Klarna session of cart ' . $cartId . ' registered an '
+                        . 'authorization callback. It was retired and a session without one is asked for.'
+                    );
+                } elseif ($this->isForAnotherCountry($session, $magentoQuote)) {
+                    $sessions->markInactive($session);
+                    // An everyday event: the first address of a shopper who does not live in the default country.
+                    $this->logger->debug(
+                        'Hyperion Klarna adapter: the Klarna session of cart ' . $cartId . ' was made for another '
+                        . 'country than the one of the address. It was retired and a new one is asked for.'
+                    );
+                } else {
+                    return;
+                }
             }
-            $sessions->markInactive($session);
-            $this->logger->info(
-                'Hyperion Klarna adapter: the Klarna session of cart ' . $cartId . ' registered an authorization '
-                . 'callback. It was retired and a session without one is asked for.'
-            );
         } catch (\Throwable $e) {
             $this->logger->error(
-                'Hyperion Klarna adapter: the Klarna session of cart ' . $cartId . ' could not be checked for an '
-                . 'authorization callback or retired: ' . $e->getMessage(),
+                'Hyperion Klarna adapter: the Klarna session of cart ' . $cartId . ' could not be checked or '
+                . 'retired: ' . $e->getMessage(),
                 ['exception' => $e]
             );
         }
@@ -178,6 +208,35 @@ class SessionWithoutCallback
         }
 
         return (string) $session->getAuthTokenCallbackToken() !== '';
+    }
+
+    /**
+     * Whether the shopper gave a country and the session was made for another one.
+     *
+     * The record does not keep the country of the creation, so the session is judged by its last request. The two
+     * can differ after an update that was not judged here: one for a cart without an address, for which the
+     * extension names a country of its own, or one sent before this check existed. Without an address, or when one
+     * of the two countries cannot be read, the session is kept.
+     *
+     * @param object $session
+     * @param CartInterface $magentoQuote
+     * @return bool
+     */
+    private function isForAnotherCountry(object $session, CartInterface $magentoQuote): bool
+    {
+        $countries = $this->klarnaServices[self::SERVICE_COUNTRY] ?? null;
+        if (!is_object($countries)
+            || !method_exists($countries, 'getCustomerCountry')
+            || !method_exists($session, 'getRequestData')
+        ) {
+            return false;
+        }
+        $ofSession = $session->getRequestData()['purchase_country'] ?? null;
+        $ofShopper = $countries->getCustomerCountry($magentoQuote);
+
+        return is_string($ofSession) && $ofSession !== ''
+            && is_string($ofShopper) && $ofShopper !== ''
+            && strcasecmp($ofSession, $ofShopper) !== 0;
     }
 
     /**

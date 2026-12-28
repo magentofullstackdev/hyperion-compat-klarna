@@ -267,7 +267,7 @@ class DiConfigTest extends TestCase
         self::assertSame(ConfigProviderInterface::class, $types[$arguments[0]->getAttribute('name')] ?? null);
     }
 
-    public function testThePluginGetsTheServiceOfTheExtensionThatRetiresASession(): void
+    public function testThePluginGetsTheServicesOfTheExtension(): void
     {
         $arguments = $this->elements(
             self::GLOBAL_DI,
@@ -277,12 +277,15 @@ class DiConfigTest extends TestCase
         self::assertCount(1, $arguments);
         self::assertSame('klarnaServices', $arguments[0]->getAttribute('name'));
         self::assertSame(
-            [SessionWithoutCallback::SERVICE_SESSIONS => 'Klarna\Kp\Model\QuoteRepository'],
+            [
+                'sessions' => 'Klarna\Kp\Model\QuoteRepository',
+                'country' => 'Klarna\Base\Model\Quote\Address\Country',
+            ],
             $this->value($arguments[0])
         );
         $items = $this->elements(self::GLOBAL_DI, '//argument/item');
-        self::assertCount(1, $items);
-        self::assertSame('object', $this->type($items[0]));
+        self::assertCount(2, $items);
+        self::assertSame(['object', 'object'], array_map($this->type(...), $items));
         // The object manager builds the item of an array. For a parameter typed `object` it would pass text.
         $types = $this->parameterTypes(SessionWithoutCallback::class);
         self::assertSame('array', $types['klarnaServices'] ?? null);

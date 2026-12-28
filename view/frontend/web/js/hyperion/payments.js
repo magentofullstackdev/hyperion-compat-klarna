@@ -127,6 +127,15 @@ export function sessionKey(snapshot) {
     ]);
 }
 
+/**
+ * The total the shopper sees, in minor units; null while the checkout has none. Klarna's form asks for a new sentence
+ * (its installments) only when this amount changes: a new session for the new total is not enough.
+ */
+function purchaseAmount(snapshot) {
+    const total = snapshot.totals?.display?.grandTotal;
+    return Number.isFinite(total) ? Math.round(total * 100) : null;
+}
+
 class CompatKlarnaPayments extends HTMLElement {
     /** The major of the element contract this element was written for. */
     static hyperionApi = '1';
@@ -355,7 +364,7 @@ class CompatKlarnaPayments extends HTMLElement {
         const snapshot = this.context.snapshot();
         // While a write is on its way the server may still answer for the cart before it: ask again once it settled.
         this.#requestedKey = snapshot.isSettling ? null : sessionKey(snapshot);
-        const run = this.#load(controller.signal)
+        const run = this.#load(controller.signal, snapshot)
             .catch((error) => {
                 if (controller.signal.aborted) return;
                 this.#ready = false;
@@ -373,7 +382,7 @@ class CompatKlarnaPayments extends HTMLElement {
         return run;
     }
 
-    async #load(signal) {
+    async #load(signal, snapshot) {
         this.#ready = false;
         this.#retired = false;
         const session = await this.context.storefront(textOrNull(this.options?.session_path) ?? DEFAULT_SESSION_PATH, { method: 'POST', signal });
@@ -400,7 +409,7 @@ class CompatKlarnaPayments extends HTMLElement {
             payments.init({ client_token: token });
             shared.token = token;
         }
-        const answer = await this.#loadForm(payments, signal);
+        const answer = await this.#loadForm(payments, signal, purchaseAmount(snapshot));
         if (signal.aborted) return;
         if (answer.show_form === false) {
             this.#retire();
@@ -419,12 +428,14 @@ class CompatKlarnaPayments extends HTMLElement {
     }
 
     /** Klarna's answer to load(); rejects past the time limit, ends at once when a newer refresh takes over. */
-    #loadForm(payments, signal) {
+    #loadForm(payments, signal, amount) {
+        const options = { container: `#${this.#mount.id}`, payment_method_category: this.#category };
+        if (amount !== null) options.purchase_amount = amount;
         let limit;
         return new Promise((resolve, reject) => {
             limit = setTimeout(() => reject(new Error('Klarna.Payments.load() did not answer in time.')), LOAD_LIMIT_MS);
             signal.addEventListener('abort', () => resolve({}), { once: true });
-            payments.load({ container: `#${this.#mount.id}`, payment_method_category: this.#category }, {}, (result) => resolve(result ?? {}));
+            payments.load(options, {}, (result) => resolve(result ?? {}));
         }).finally(() => clearTimeout(limit));
     }
 

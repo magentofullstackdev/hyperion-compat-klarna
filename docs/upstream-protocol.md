@@ -36,10 +36,13 @@ itself loads it.
   serves an active method.
 - A session belongs to one cart (table `klarna_payments_quote`) and carries a
   client token for the browser. The extension updates the session, and Klarna
-  the amounts in it, each time it is asked for the session of that cart.
+  the amounts in it, each time it is asked for the session of that cart. The
+  client token stays the one of the creation (see
+  [The country of a session](#the-country-of-a-session)).
 - The browser side is Klarna Payments' library
   (`https://x.klarnacdn.net/kp/lib/v1/api.js`, global `Klarna.Payments`):
-  `init({ client_token })`, `load({ container, payment_method_category })`,
+  `init({ client_token })`,
+  `load({ container, payment_method_category, purchase_amount })`,
   `authorize({ payment_method_category }, data, callback)`. An approved
   purchase gives a single use authorization token.
 - The order request carries that token in
@@ -59,7 +62,8 @@ itself loads it.
 | Upstream item | Kind | Use |
 |---|---|---|
 | `Klarna\Kp\Model\Initialization\Action::sendRequest(CartInterface, array $options)` | class marked internal | a plugin adds the option `disableAuthorizationCallback` and reads `getAuthTokenCallbackToken()` of the result |
-| `Klarna\Kp\Model\QuoteRepository::getActiveByQuote(CartInterface)`, `markInactive(Quote)` | class marked internal | before the extension is asked, the plugin reads the cart's active session (`getAuthTokenCallbackToken()`, `isKecSession()`) and retires one that registers a callback, as the extension does when the customer type changes |
+| `Klarna\Kp\Model\QuoteRepository::getActiveByQuote(CartInterface)`, `markInactive(Quote)` | class marked internal | before the extension is asked, the plugin reads the cart's active session (`getAuthTokenCallbackToken()`, `isKecSession()`, `getRequestData()`) and retires one that registers a callback or was made for another country, as the extension does when the customer type changes |
+| `Klarna\Base\Model\Quote\Address\Country::getCustomerCountry()` | class marked internal | the country the shopper gave, empty before the first address; the extension's `Klarna\Kp\Model\Api\Builder\Nodes\PurchaseCountry` takes the country of the request from it |
 | `Klarna\Kp\Model\Quote::getPaymentMethodInfo()`: `identifier` and `name` of each option | class marked internal | the names of the rows, read from the session record `Action::sendRequest()` returns |
 | `Klarna\Kp\Model\Payment\Kp::getTitle()`, `getCode()` | class marked internal | a plugin answers with the name of the option for a method that stands in the list of a cart |
 | `Klarna\Kp\Model\ConfigProvider\KpConfigProvider` | class marked internal, used through `Magento\Checkout\Model\ConfigProviderInterface` | the session controller reads `payment.klarna_kp`: `client_token`, `success`, `message`, `available_methods`, `is_kec_session`, `b2b_enabled`, and `title` and `logo` of each `klarna_<category>` block |
@@ -134,6 +138,41 @@ Without the callback an order exists only when the browser sends the order
 request: a shopper who approves at Klarna and loses the connection before
 that request leaves no order and no charge (an authorization without an order
 expires at Klarna).
+
+## The country of a session
+
+The client token of a session names the country the session was created for
+(`purchase_country`), and an update of the session does not change it, nor
+does the extension store another token. Klarna's library asks its text
+service for the sentence of the form with that country and the language of
+the token: a session created before the shopper gave an address carries the
+default country of the store. Seen in December 2026: with the United States
+as that country and a European account the service has no answer and the form
+shows a general sentence; with another country it shows the offer of that
+country, for Germany without the notice on the cost of credit.
+
+The extension replaces a session when the type of the customer changes, not
+when the country does. The adapter's plugin therefore retires a session
+whose last request names another country than the shopper's, before the
+extension is asked, and the extension creates a new one with a new token. A
+cart without an address keeps its session. Two requests at the same time can
+leave a cart with two active sessions, and the extension goes on with the
+older one when the newer one is retired: the plugin looks again until the
+session the extension would find fits, five times at most.
+
+The page of the checkout is built with the default address of a signed-in
+customer, the requests after it with the address of the cart. When the two
+are in different countries, a reload creates a session for each; the browser
+gets the token of the second.
+
+A known limit: the record keeps the last request, not the country of the
+creation. A session updated for a cart without an address carries the country
+the extension chose then, and stays when the address names that country.
+
+The library asks for the sentence again only when the `purchase_amount` of
+`load()` changes; without it the installments stay those of the first load.
+The element passes the total the shopper sees in minor units, as the
+extension's own checkout does.
 
 ## The token observer
 

@@ -27,6 +27,9 @@ class UpstreamContractTest extends TestCase
     private const SESSION_ENTRY_POINT = 'Klarna\Kp\Model\Initialization\Action';
     private const SESSION_RECORD = 'Klarna\Kp\Model\Quote';
     private const SESSION_REPOSITORY = 'Klarna\Kp\Model\QuoteRepository';
+    private const SHOPPER_COUNTRY = 'Klarna\Base\Model\Quote\Address\Country';
+    private const REQUEST_COUNTRY = 'Klarna\Kp\Model\Api\Builder\Nodes\PurchaseCountry';
+    private const REQUEST_RECORD = 'Klarna\Kp\Model\Api\Request';
     private const CONFIG_PROVIDER = 'Klarna\Kp\Model\ConfigProvider\KpConfigProvider';
     private const PAYMENT_CONFIG = 'Klarna\Kp\Model\ConfigProvider\PaymentConfig';
     private const CATEGORY_LIST = 'Klarna\Kp\Model\PaymentMethods\PaymentMethodProvider';
@@ -109,6 +112,7 @@ class UpstreamContractTest extends TestCase
             'the callback token' => ['getAuthTokenCallbackToken'],
             'the express checkout mark' => ['isKecSession'],
             'the payment options and their names' => ['getPaymentMethodInfo'],
+            'the last request, with the country of the session' => ['getRequestData'],
         ];
     }
 
@@ -146,6 +150,22 @@ class UpstreamContractTest extends TestCase
         self::assertTrue($method->isPublic());
         self::assertCount(1, $method->getParameters());
         self::assertSame(self::SESSION_RECORD, (string)$method->getParameters()[0]->getType());
+    }
+
+    public function testTheCountryOfTheShopperIsTheOneOfTheRequest(): void
+    {
+        $method = $this->upstream(self::SHOPPER_COUNTRY)->getMethod('getCustomerCountry');
+
+        self::assertTrue($method->isPublic());
+        self::assertSame(1, $method->getNumberOfRequiredParameters());
+        self::assertSame('string', (string)$method->getReturnType());
+        self::assertStringContainsString(
+            '$customerCountry = $this->country->getCustomerCountry($magentoQuote);',
+            $this->source(self::REQUEST_COUNTRY),
+            'The country of a session may follow another rule: a session of the right country would be replaced '
+            . 'with every request.'
+        );
+        self::assertStringContainsString("'purchase_country'", $this->source(self::REQUEST_RECORD));
     }
 
     public function testTheConfigurationProviderHasThePublicInterface(): void

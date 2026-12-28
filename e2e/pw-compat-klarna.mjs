@@ -10,6 +10,9 @@
 //               through the extension's own route, one order, the amount and currency Klarna authorized
 //   customer    the same as a signed-in customer
 //   titles      the rows read Klarna's own names of the options, and follow the country in one page view
+//   offer       Klarna's sentence in the selected row (its installments) is the one of the shopper's country and of the
+//               total, also after another country and after a coupon in the same page view; then the cart pays
+//   offer-customer  the same sentence for a signed-in customer: the stored address, then a new one in another country
 //   denied      Klarna's sample customer who is refused (Klarna says so in its own flow): back on the checkout with
 //               a message, announced once, no order, the cart intact, then another method pays in the same checkout
 //   network     Klarna approves and the order request fails on its way: a message, no order, the next attempt pays;
@@ -50,7 +53,7 @@ if (!existsSync(path.join(HYPERION_E2E, 'lib', 'harness.mjs'))) {
 const { createHarness, sleep } = await import(path.join(HYPERION_E2E, 'lib', 'harness.mjs'));
 const { createCheckoutJourney } = await import(path.join(HYPERION_E2E, 'lib', 'checkout-journey.mjs'));
 
-const PARTS = ['guest', 'customer', 'titles', 'denied', 'closed', 'withdrawn', 'limit', 'network', 'changes', 'virtual', 'reload', 'agreements', 'currency', 'callback', 'a11y'];
+const PARTS = ['guest', 'customer', 'titles', 'offer', 'offer-customer', 'denied', 'closed', 'withdrawn', 'limit', 'network', 'changes', 'virtual', 'reload', 'agreements', 'currency', 'callback', 'a11y'];
 const h = await createHarness({ usage: `<baseUrl> <installDir> [--only ${PARTS.join(',')}] [--shots dir] [--trace]`, parts: PARTS });
 const { base, check, skip, compose, sql, quote, copyToPhp, onCleanup, withConfig, newJourney, shot, runScenarios } = h;
 const c = createCheckoutJourney(h);
@@ -144,6 +147,10 @@ const cartOf = async (j) => {
     return Number.isFinite(id) && id > 0 ? id : null;
 };
 const activeCartItems = (quoteId) => Number(sql(`select count(*) from quote q join quote_item i on i.quote_id = q.entity_id and i.parent_item_id is null where q.entity_id = ${Number(quoteId)} and q.is_active = 1`));
+const sessionsOf = (quoteId) => {
+    const [all, open] = sql(`select concat(count(*), ' ', ifnull(sum(is_active), 0)) from klarna_payments_quote where quote_id = ${Number(quoteId)}`).trim().split(' ').map(Number);
+    return { all, open };
+};
 const klarnaSession = (quoteId) => {
     const row = sql(`select concat_ws('|', is_active, ifnull(payment_methods, ''), if(ifnull(auth_callback_token, '') = '', 0, 1)) from klarna_payments_quote where quote_id = ${Number(quoteId)} order by payments_quote_id desc limit 1`);
     if (row === '') return null;
@@ -190,6 +197,16 @@ const journeyWithConsole = async (options) => {
             return;
         }
         j.consoleErrors.push(`${text.slice(0, 200)}${from ? ` (${from.split('?')[0].slice(0, 100)})` : ''}`);
+    });
+    j.offers = [];
+    // What Klarna's library asks its text service for, and the sentence it gets for the row. The library draws it in
+    // a closed shadow root and keeps another sentence in the readable part of its form: only the answer tells.
+    j.page.on('response', async (response) => {
+        const url = new URL(response.url());
+        if (!KLARNA_HOST.test(url.host) || !/\/kp\/messaging$/.test(url.pathname) || response.request().method() !== 'GET') return;
+        const offer = { locale: url.searchParams.get('locale') ?? '', amount: Number(url.searchParams.get('payment_amount')), text: '' };
+        j.offers.push(offer);
+        try { offer.text = (await response.json()).content.nodes.find((node) => node.name === 'TEXT_MAIN').value; } catch { /* no sentence for this request */ }
     });
     j.sessions = [];
     j.page.on('response', async (response) => {
@@ -277,6 +294,22 @@ async function atPayment(person, { product = PRODUCT, journey = {}, currency = '
     await c.fillEmail(j, person.email);
     await c.fillAddress(j, person.address, mode);
     return j;
+}
+/** Klarna's sentence in the selected row, read from what its library asked for, against the total on the page. */
+function klarnaSentence(j) {
+    const total = () => j.page.evaluate(() => Math.round(Number((document.querySelector('[data-hyperion-place-order] button')?.textContent.match(/[\d.,]*\d/)?.[0] ?? '').replace(/[.,](?=\d{3}\b)/g, '').replace(',', '.')) * 100));
+    /** Waits for a sentence for this country and the total on the page, and answers the last request seen. */
+    const offerFor = async (country) => {
+        const deadline = Date.now() + 15000;
+        for (;;) {
+            const last = j.offers.at(-1);
+            if (last && last.amount > 0 && last.locale.endsWith(`-${country}`) && last.amount === await total() && last.text !== '') return { ok: true, last };
+            if (Date.now() > deadline) return { ok: false, last };
+            await sleep(400);
+        }
+    };
+    const say = ({ last }, expected) => (last ? `asked for ${last.locale}, ${last.amount}: "${last.text}"; the page shows ${expected}` : 'Klarna was not asked for a sentence');
+    return { total, offerFor, say };
 }
 /** Selects the Klarna method and waits for Klarna's form in the row. */
 async function choose(j, label, wanted = null) {
@@ -552,6 +585,87 @@ await runScenarios({
         if (shared.length === 0) skip('titles: a row that stays takes the name of the other country', 'the two countries share no option');
         else check('titles: a row that stays takes the name of the other country', shared.some((code) => germany[code] !== italy[code]), shared.map((code) => `${code}: "${germany[code]}", then "${italy[code]}"`).join(' | '));
         clean(j, 'titles');
+        await j.close();
+    },
+
+    offer: async () => {
+        onCleanup('coupons of the run', () => hyperionFixture('checkout-flow-fixture.php', '--remove'));
+        hyperionFixture('checkout-flow-fixture.php', '--apply');
+        const since = lastOrderId();
+        const j = await atPayment(PEOPLE.DE);
+        const wanted = 'klarna_pay_later';
+        const method = await choose(j, 'offer', wanted);
+        if (!method) return j.close();
+        const cart = await cartOf(j);
+        const { total, offerFor, say } = klarnaSentence(j);
+        const germany = await offerFor('DE');
+        check("offer: the sentence in the row is Klarna's for Germany and the total", germany.ok, say(germany, await total()));
+        await shot(j.page, 'offer-germany');
+
+        await c.fillAddress(j, PEOPLE.IT.address);
+        await c.fillEmail(j, PEOPLE.IT.email);
+        await c.quiet(j, 2000);
+        if (!await j.page.locator(`#hc-pay-${method}`).isChecked().catch(() => false)) await c.selectPayment(j, method);
+        const italy = await offerFor('IT');
+        check('offer: another country in the same page view brings the sentence of that country', italy.ok && italy.last.text !== germany.last?.text, say(italy, await total()));
+        await shot(j.page, 'offer-italy');
+        const sessions = sessionsOf(cart);
+        check('offer: the cart has one open Klarna session, and one was created per country', sessions.open === 1 && sessions.all <= 3, `${sessions.open} open of ${sessions.all} (the default country, Germany, Italy)`);
+
+        const before = await total();
+        if (await j.page.locator('coupon-form input[name="coupon_code"]').count() === 0) await j.page.locator('coupon-form button').first().click();
+        await j.page.fill('coupon-form input[name="coupon_code"]', 'HYPFLOW60');
+        await j.page.locator('coupon-form hc-button[variant="primary"] button').click();
+        await j.page.waitForFunction(() => document.querySelector('coupon-form code') !== null, null, { timeout: 30000 }).catch(() => {});
+        await c.quiet(j, 2500);
+        const reduced = await offerFor('IT');
+        check('offer: the installments follow a total that changes after the method was selected', await total() !== before && reduced.ok && reduced.last.text !== italy.last?.text, `${before} -> ${say(reduced, await total())}`);
+        check('offer: a new total creates no Klarna session', sessionsOf(cart).all === sessions.all, `${sessions.all}, then ${sessionsOf(cart).all}`);
+        await shot(j.page, 'offer-coupon');
+        if (await c.gateOpens(j.page)) await pay(j, 'offer', { method, since, expectCoupon: 'HYPFLOW60' });
+        else check('offer: Place Order is usable after the changes', false, await c.visibleErrors(j.page));
+        await j.close();
+    },
+
+    'offer-customer': async () => {
+        withCustomer(PEOPLE.IT);
+        const j = await journeyWithConsole();
+        await c.signIn(j, CUSTOMER);
+        await c.addToCart(j, PRODUCT);
+        j.checkoutMark = j.mark();
+        await c.openCheckout(j);
+        const wanted = 'klarna_pay_later';
+        if (!await choose(j, 'offer, customer', wanted)) return j.close();
+        const { total, offerFor, say } = klarnaSentence(j);
+        const stored = await offerFor('IT');
+        check("offer, customer: the sentence in the row is Klarna's for the stored address and the total", stored.ok, say(stored, await total()));
+
+        await j.page.locator('[data-hyperion-address-new] button').click();
+        await j.page.waitForSelector('#hc-shipping-street_0', { timeout: 15000 });
+        await c.fillAddress(j, PEOPLE.DE.address);
+        await waitForRows(j.page);
+        await c.quiet(j, 2000);
+        if (!await j.page.locator(`#hc-pay-${wanted}`).isChecked().catch(() => false)) await c.selectPayment(j, wanted);
+        const typed = await offerFor('DE');
+        check('offer, customer: a new address in another country brings the sentence of that country', typed.ok && typed.last.text !== stored.last?.text, say(typed, await total()));
+        await shot(j.page, 'offer-customer');
+
+        // The page is built with the default address of the customer, the requests after it with the one of the cart:
+        // a reload can create a session for each, not more, and the shopper keeps the sentence of the cart.
+        const cart = await cartOf(j);
+        const before = sessionsOf(cart);
+        j.offers.length = 0;
+        await j.page.reload({ waitUntil: 'load' });
+        await waitForRows(j.page);
+        await c.quiet(j, 2000);
+        if (!await j.page.locator(`#hc-pay-${wanted}`).isChecked().catch(() => false)) await c.selectPayment(j, wanted);
+        const reloaded = await offerFor('DE');
+        const after = sessionsOf(cart);
+        check('offer, customer: the sentence is the one of the new address after a reload', reloaded.ok, say(reloaded, await total()));
+        check('offer, customer: one Klarna session is open and a reload creates two at most', after.open === 1 && before.all <= 3 && after.all - before.all <= 2, `${before.all} before, ${after.all} after, ${after.open} open`);
+        // The cart is not bought: the next part signs the same customer in.
+        sql(`update quote set is_active = 0 where entity_id = ${Number(cart)}`);
+        clean(j, 'offer, customer');
         await j.close();
     },
 
@@ -862,7 +976,8 @@ await runScenarios({
         sql(`update klarna_payments_quote set auth_callback_token = 'e2e-${RUN}' where quote_id = ${cart} and is_active = 1`);
         const method = await choose(j, 'callback');
         const records = sql(`select group_concat(concat(is_active, ':', if(ifnull(auth_callback_token, '') = '', 'none', 'callback')) order by payments_quote_id separator ' ') from klarna_payments_quote where quote_id = ${cart}`);
-        check('callback: the session with the callback is retired and the cart has a new one without', records === '0:callback 1:none', records);
+        // A session made for the default country of the store may stand before it: the address replaced that one.
+        check('callback: the session with the callback is retired and the cart has a new one without', /^(0:none )?0:callback 1:none$/.test(records), records);
         check('callback: one line in the log says so', logLines(line) - before === 1, `${logLines(line) - before} lines`);
         if (method) await pay(j, 'callback', { method, since });
         await j.close();

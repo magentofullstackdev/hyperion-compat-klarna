@@ -4,9 +4,9 @@
   Copyright (c) 2026 Sergiu Ro - magentofullstackdev
 -->
 <!--
-    The service of Klarna's extension that finds and retires a payment session. It is an
-    item of an array because the class is internal to the extension, so no
-    signature of this module names it, and Magento resolves a configured object
+    The services of Klarna's extension that find and retire a payment session and that know the
+    country the shopper gave. They are items of an array because the classes are internal to the
+    extension, so no signature of this module names them, and Magento resolves a configured object
     only for a parameter typed with a class or inside an array.
 -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -15,6 +15,7 @@
         <arguments>
             <argument name="klarnaServices" xsi:type="array">
                 <item name="sessions" xsi:type="object">Klarna\Kp\Model\QuoteRepository</item>
+                <item name="country" xsi:type="object">Klarna\Base\Model\Quote\Address\Country</item>
             </argument>
         </arguments>
     </type>

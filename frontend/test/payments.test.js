@@ -18,6 +18,8 @@ const SDK_URL = 'https://x.klarnacdn.net/kp/lib/v1/api.js';
 const OPTIONS = { session_path: SESSION_PATH, after_order_url: AFTER_ORDER_URL, sdk_url: SDK_URL };
 const PAY_LATER = { code: 'klarna_pay_later', title: 'Klarna' };
 const PAY_NOW = { code: 'klarna_pay_now', title: 'Klarna' };
+/** The total of the checkout the test kit starts with, in minor units. */
+const AMOUNT = Math.round(createSnapshot().totals.display.grandTotal * 100);
 const DEBOUNCE_MS = 400;
 const LOAD_LIMIT_MS = 12000;
 
@@ -155,12 +157,18 @@ describe('loading', () => {
         const { element } = await mount();
         expect(klarna.argsOf('init')).toEqual([[{ client_token: 'client-token-1' }]]);
         expect(klarna.argsOf('load')).toEqual([[
-            { container: expect.stringMatching(/^#./), payment_method_category: 'pay_later' },
+            { container: expect.stringMatching(/^#./), payment_method_category: 'pay_later', purchase_amount: AMOUNT },
             {},
         ]]);
         const [{ container }] = klarna.argsOf('load')[0];
         expect(document.querySelector(container)).toBe(element.firstElementChild);
         expect(klarna.calls.map((call) => call.name)).toEqual(['init', 'load']);
+    });
+
+    it('names no amount for a checkout without totals', async () => {
+        await mount({ context: createContext({ snapshot: createSnapshot({ totals: null }) }) });
+        expect(klarna.argsOf('load')).toHaveLength(1);
+        expect(klarna.argsOf('load')[0][0]).not.toHaveProperty('purchase_amount');
     });
 
     it('names the group that holds the form with a translated phrase', async () => {
@@ -541,6 +549,23 @@ describe('a change in the checkout', () => {
         await flush();
         expect(sessions(context)).toBe(2);
         expect(klarna.argsOf('load')).toHaveLength(2);
+    });
+
+    it('of the total reaches Klarna: its installments are worked out from the amount of the load', async () => {
+        const { context } = await mount();
+        // 46.10 * 100 is 4610.000000000001 for a computer, and 1.15 * 100 is 114.99999999999999.
+        for (const grandTotal of [46.1, 1.15]) {
+            context.setSnapshot({ totals: totals(grandTotal) });
+            await debounce();
+        }
+        expect(klarna.argsOf('load').map(([options]) => options.purchase_amount)).toEqual([AMOUNT, 4610, 115]);
+    });
+
+    it('of the display currency names the amount the shopper sees', async () => {
+        const { context } = await mount();
+        context.setSnapshot({ currency: { display: 'EUR' }, totals: { display: { currency: 'EUR', grandTotal: 40.5 }, base: { grandTotal: 45 } } });
+        await debounce();
+        expect(klarna.argsOf('load').at(-1)[0].purchase_amount).toBe(4050);
     });
 
     it.each([

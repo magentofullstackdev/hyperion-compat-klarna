@@ -87,6 +87,7 @@ class SessionWithoutCallbackTest extends TestCase
             [
                 ['read', self::CART_ID],
                 ['retire', $old],
+                ['read', self::CART_ID],
                 ['ask', ['other' => 'x'] + self::WITHOUT_CALLBACK],
             ],
             $this->calls
@@ -120,6 +121,178 @@ class SessionWithoutCallbackTest extends TestCase
         self::assertSame($session, $this->ask($session, $this->services($session)));
         self::assertSame([['read', self::CART_ID], ['ask', self::WITHOUT_CALLBACK]], $this->calls);
         self::assertSame([], $this->logged);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function countriesThatDiffer(): array
+    {
+        return [
+            'the default country of the store, then the address' => ['US', 'IT'],
+            'another address' => ['DE', 'IT'],
+        ];
+    }
+
+    /**
+     * Klarna's client token keeps the country its session was created for, and the texts of its form follow the
+     * token: an update of the session leaves the shopper with the offer of the other country.
+     *
+     * @param string $ofSession
+     * @param string $ofShopper
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('countriesThatDiffer')]
+    public function testASessionForAnotherCountryIsRetiredBeforeTheExtensionIsAsked(
+        string $ofSession,
+        string $ofShopper
+    ): void {
+        $old = self::session('', false, ['purchase_country' => $ofSession]);
+        $new = self::session('', false, ['purchase_country' => $ofShopper]);
+
+        self::assertSame($new, $this->ask($new, $this->services($old) + $this->country($ofShopper)));
+        self::assertSame(
+            [
+                ['read', self::CART_ID],
+                ['retire', $old],
+                ['read', self::CART_ID],
+                ['ask', self::WITHOUT_CALLBACK],
+            ],
+            $this->calls
+        );
+        $this->assertOneLine('debug');
+    }
+
+    /**
+     * @return array<string, array{object, mixed}>
+     */
+    public static function sessionsOfTheRightCountry(): array
+    {
+        $italian = ['purchase_country' => 'IT'];
+
+        return [
+            'the same country' => [self::session('', false, $italian), 'IT'],
+            'the same country in other letters' => [self::session('', false, ['purchase_country' => 'it']), 'IT'],
+            'no address yet' => [self::session('', false, $italian), ''],
+            'no answer about the shopper' => [self::session('', false, $italian), null],
+            'a session that does not say its country' => [self::session('', false, []), 'DE'],
+            'a country that is no text' => [self::session('', false, ['purchase_country' => ['IT']]), 'DE'],
+            'an express checkout session' => [self::session('', true, $italian), 'DE'],
+            'a record without the request' => [new class {
+                /**
+                 * @return string
+                 */
+                public function getAuthTokenCallbackToken(): string
+                {
+                    return '';
+                }
+            }, 'DE'],
+        ];
+    }
+
+    /**
+     * @param object $session
+     * @param mixed $ofShopper
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('sessionsOfTheRightCountry')]
+    public function testASessionOfTheRightOrOfAnUnknownCountryIsKept(object $session, mixed $ofShopper): void
+    {
+        $this->ask($session, $this->services($session) + $this->country($ofShopper));
+
+        self::assertSame([['read', self::CART_ID], ['ask', self::WITHOUT_CALLBACK]], $this->calls);
+        self::assertSame([], $this->logged);
+    }
+
+    /**
+     * @return array<string, array{array<string, object>}>
+     */
+    public static function servicesThatDoNotKnowTheCountry(): array
+    {
+        return [
+            'no service' => [[]],
+            'a service without the method' => [['country' => new \stdClass()]],
+            'a service that only answers magic calls' => [['country' => new DataObject(['customer_country' => 'DE'])]],
+        ];
+    }
+
+    /**
+     * @param array<string, object> $country
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('servicesThatDoNotKnowTheCountry')]
+    public function testWithoutTheCountryOfTheShopperTheSessionIsKept(array $country): void
+    {
+        $session = self::session('', false, ['purchase_country' => 'IT']);
+
+        self::assertSame($session, $this->ask($session, $this->services($session) + $country));
+        self::assertSame([['read', self::CART_ID], ['ask', self::WITHOUT_CALLBACK]], $this->calls);
+        self::assertSame([], $this->logged);
+    }
+
+    public function testAFailureToReadTheCountryIsLoggedAndTheExtensionIsAsked(): void
+    {
+        $failure = new \RuntimeException('The address could not be read.');
+        $session = self::session('', false, ['purchase_country' => 'IT']);
+
+        self::assertSame($session, $this->ask($session, $this->services($session) + $this->country($failure)));
+        self::assertSame([['read', self::CART_ID], ['ask', self::WITHOUT_CALLBACK]], $this->calls);
+        $this->assertFailureLogged($failure);
+    }
+
+    public function testASessionWithACallbackIsRetiredOnceWhateverItsCountry(): void
+    {
+        $old = self::session(self::CALLBACK_TOKEN, false, ['purchase_country' => 'US']);
+
+        $this->ask(self::session(''), $this->services($old) + $this->country('IT'));
+
+        self::assertSame(['read', 'retire', 'read', 'ask'], array_column($this->calls, 0));
+        $this->assertOneLine('info');
+    }
+
+    /**
+     * Two requests at the same time can each create a session. The extension updates the older one as soon as the
+     * newer one is retired, so both have to go.
+     */
+    public function testEveryActiveSessionOfAnotherCountryIsRetired(): void
+    {
+        $newer = self::session('', false, ['purchase_country' => 'IT']);
+        $older = self::session('', false, ['purchase_country' => 'IT']);
+
+        $this->ask(self::session(''), $this->services($newer, null, $older) + $this->country('DE'));
+
+        self::assertSame(
+            [
+                ['read', self::CART_ID],
+                ['retire', $newer],
+                ['read', self::CART_ID],
+                ['retire', $older],
+                ['read', self::CART_ID],
+                ['ask', self::WITHOUT_CALLBACK],
+            ],
+            $this->calls
+        );
+        self::assertSame(['debug', 'debug'], array_column($this->logged, 'level'));
+    }
+
+    public function testAnOlderActiveSessionThatFitsIsKept(): void
+    {
+        $newer = self::session('', false, ['purchase_country' => 'IT']);
+        $older = self::session('', false, ['purchase_country' => 'DE']);
+
+        $this->ask($older, $this->services($newer, null, $older) + $this->country('DE'));
+
+        self::assertSame(
+            [['read', self::CART_ID], ['retire', $newer], ['read', self::CART_ID], ['ask', self::WITHOUT_CALLBACK]],
+            $this->calls
+        );
+        $this->assertOneLine('debug');
+    }
+
+    public function testTheSearchForSessionsToRetireEnds(): void
+    {
+        $sessions = array_fill(0, 20, self::session('', false, ['purchase_country' => 'IT']));
+
+        $this->ask(self::session(''), $this->services(array_shift($sessions), null, ...$sessions) + $this->country('DE'));
+
+        self::assertSame(['read' => 5, 'retire' => 5, 'ask' => 1], array_count_values(array_column($this->calls, 0)));
     }
 
     public function testARecordWithoutTheExpressCheckoutMarkIsRetired(): void
@@ -275,7 +448,7 @@ class SessionWithoutCallbackTest extends TestCase
         $new = self::session('another-token');
 
         self::assertSame($new, $this->ask($new, $this->services(self::session(self::CALLBACK_TOKEN))));
-        self::assertSame(['read', 'retire', 'ask'], array_column($this->calls, 0));
+        self::assertSame(['read', 'retire', 'read', 'ask'], array_column($this->calls, 0));
         self::assertTrue($this->state->hasCallback(self::CART_ID));
     }
 
@@ -428,13 +601,14 @@ class SessionWithoutCallbackTest extends TestCase
     /**
      * The service of the extension that finds and retires the session of a cart.
      *
-     * @param object|null $active the active record, null for none; an exception is thrown
+     * @param object|null $active the newest active record, null for none; an exception is thrown
      * @param \Throwable|null $retireFailure
+     * @param object ...$older the active records before it: one is found when those after it are retired
      * @return array<string, object>
      */
-    private function services(?object $active, ?\Throwable $retireFailure = null): array
+    private function services(?object $active, ?\Throwable $retireFailure = null, object ...$older): array
     {
-        $read = function (Quote $quote) use ($active): object {
+        $read = function (Quote $quote) use (&$active): object {
             $this->calls[] = ['read', $quote->getId()];
             if ($active instanceof \Throwable) {
                 throw $active;
@@ -442,11 +616,12 @@ class SessionWithoutCallbackTest extends TestCase
 
             return $active ?? throw NoSuchEntityException::singleField('quote_id', (string)$quote->getId());
         };
-        $retire = function (object $session) use ($retireFailure): void {
+        $retire = function (object $session) use ($retireFailure, &$active, &$older): void {
             $this->calls[] = ['retire', $session];
             if ($retireFailure !== null) {
                 throw $retireFailure;
             }
+            $active = array_shift($older);
         };
 
         return [
@@ -480,21 +655,68 @@ class SessionWithoutCallbackTest extends TestCase
     }
 
     /**
-     * The two methods of the extension's session record the plugin reads.
+     * The service of the extension that knows the country the shopper gave.
+     *
+     * @param mixed $answer an exception is thrown
+     * @return array<string, object>
+     */
+    private function country(mixed $answer): array
+    {
+        return [
+            'country' => new class ($answer) {
+                /**
+                 * @param mixed $answer
+                 */
+                public function __construct(private readonly mixed $answer)
+                {
+                }
+
+                /**
+                 * @param Quote $quote
+                 * @return mixed
+                 */
+                public function getCustomerCountry(Quote $quote): mixed
+                {
+                    TestCase::assertSame(42, $quote->getId());
+                    if ($this->answer instanceof \Throwable) {
+                        throw $this->answer;
+                    }
+
+                    return $this->answer;
+                }
+            },
+        ];
+    }
+
+    /**
+     * The three methods of the extension's session record the plugin reads.
      *
      * @param string|null $callbackToken
      * @param bool $express
+     * @param array<string, mixed> $request the last request the extension sent for the session
      * @return object
      */
-    private static function session(?string $callbackToken, bool $express = false): object
+    private static function session(?string $callbackToken, bool $express = false, array $request = []): object
     {
-        return new class ($callbackToken, $express) {
+        return new class ($callbackToken, $express, $request) {
             /**
              * @param string|null $callbackToken
              * @param bool $express
+             * @param array<string, mixed> $request
              */
-            public function __construct(private readonly ?string $callbackToken, private readonly bool $express)
+            public function __construct(
+                private readonly ?string $callbackToken,
+                private readonly bool $express,
+                private readonly array $request
+            ) {
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function getRequestData(): array
             {
+                return $this->request;
             }
 
             /**
