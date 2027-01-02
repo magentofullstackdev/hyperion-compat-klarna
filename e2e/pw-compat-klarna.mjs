@@ -218,7 +218,7 @@ const journeyWithConsole = async (options) => {
     return j;
 };
 // What Klarna Payments' own library does to the store's page under an enforced policy; the purchase works without it.
-const LIBRARY_CSP = /^CSP (script-src-elem blocked inline \(https:\/\/x\.klarnacdn\.net\/kp\/lib\/|frame-src blocked blob)/;
+const LIBRARY_CSP = /^CSP (script-src-(?:elem|attr) blocked inline \(https:\/\/x\.klarnacdn\.net\/kp\/lib\/|frame-src blocked blob)/;
 let libraryCspSeen = false;
 const thirdPartySeen = new Set();
 /** Klarna's pages have errors and policies of their own: only what happened on the store's pages counts. */
@@ -226,7 +226,7 @@ const clean = (j, label, expected = []) => {
     const library = j.ownCsp.filter((line) => LIBRARY_CSP.test(line));
     if (library.length > 0 && !libraryCspSeen) {
         libraryCspSeen = true;
-        known("content security policy: Klarna Payments' library", `on a checkout that enforces its policy the library's inline script and its blob frame are blocked and reported (${[...new Set(library)].join(' | ')}); the purchase flow works without them`);
+        known("content security policy: Klarna Payments' library", `on a checkout that enforces its policy the library's inline script, its inline event attribute and its blob frame are blocked and reported (${[...new Set(library)].join(' | ')}); the purchase flow works without them`);
     }
     // Each one once per run: Klarna's playground refuses its own event reports from a test store.
     for (const line of new Set(j.thirdParty)) {

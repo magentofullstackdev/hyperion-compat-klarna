@@ -97,7 +97,7 @@ Klarna's purchase flow was measured in Chromium (an overlay of the page) and in 
 
 ## Known limits
 
-- **Content security policy reports.** Klarna Payments' JavaScript library tries to add an inline script to the page when it loads and a `blob:` frame when the purchase flow opens. Magento enforces its policy on the checkout, blocks both and reports two violations per purchase. The purchase flow works without them. The adapter does not loosen the store's policy for it.
+- **Content security policy reports.** Klarna Payments' JavaScript library tries to add an inline script or an inline event attribute to the page when it loads (`script-src-elem`, `script-src-attr`) and a `blob:` frame when the purchase flow opens (`frame-src`). Magento enforces its policy on the checkout, blocks them and reports each attempt as a violation. The purchase flow works without them. The adapter does not loosen the store's policy for it.
 - **Klarna's purchase flow is Klarna's.** Depending on the browser it opens as an overlay of the page or as a window of its own. When a browser blocks the window, Klarna shows its own "Continue" button, which opens it. The browsers it was tried in are listed under "What was verified".
 - **A refused purchase.** Klarna tells the shopper inside its own flow and offers its other options there. Back on the checkout the shopper sees that the purchase was not completed and can choose another method.
 - **A row that was withdrawn.** When the store cannot offer Klarna Payments for a cart (a cart that carries an express checkout session, or a cart Klarna has no form for), the shopper reads that Klarna is not available and the row is withdrawn for that page view. A reload asks again.
